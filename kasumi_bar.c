@@ -871,7 +871,7 @@ static double rgb_to_hue(double r, double g, double b) {
 	double mx = fmax(r, fmax(g, b));
 	double mn = fmin(r, fmin(g, b));
 	double d = mx - mn;
-	if (d < 1e-5) return 262.0; /* Default M3 lavender-slate hue */
+	if (d < 0.03) return 262.0; /* Ignore JPEG noise on monochrome/gray wallpapers */
 	double h = 0.0;
 	if (mx == r) h = fmod((g - b) / d + 6.0, 6.0);
 	else if (mx == g) h = (b - r) / d + 2.0;
@@ -879,35 +879,46 @@ static double rgb_to_hue(double r, double g, double b) {
 	return h * 60.0;
 }
 
+static double rgb_chroma_scale(double r, double g, double b) {
+	double mx = fmax(r, fmax(g, b));
+	double mn = fmin(r, fmin(g, b));
+	double d = mx - mn;
+	double sat = (mx > 1e-5) ? (d / mx) : 0.0;
+	/* Smoothly desaturate near-gray/monochrome seeds so they stay neutral instead of pink/yellow */
+	double t = clamp_d((sat - 0.04) / 0.18, 0.0, 1.0);
+	return t * t * (3.0 - 2.0 * t);
+}
+
 static void compute_m3_palette(struct m3_palette *p, double sr, double sg, double sb,
 		bool is_light) {
 	double hue = rgb_to_hue(sr, sg, sb);
+	double sc = rgb_chroma_scale(sr, sg, sb);
 	if (is_light) {
-		hsl_to_rgb(hue, 0.22, 0.97, p->surface);
-		hsl_to_rgb(hue, 0.24, 0.94, p->surface_container);
-		hsl_to_rgb(hue, 0.24, 0.90, p->surface_container_high);
-		hsl_to_rgb(hue, 0.22, 0.85, p->surface_container_highest);
-		hsl_to_rgb(hue, 0.58, 0.43, p->primary);
+		hsl_to_rgb(hue, 0.22 * sc, 0.97, p->surface);
+		hsl_to_rgb(hue, 0.24 * sc, 0.94, p->surface_container);
+		hsl_to_rgb(hue, 0.24 * sc, 0.90, p->surface_container_high);
+		hsl_to_rgb(hue, 0.22 * sc, 0.85, p->surface_container_highest);
+		hsl_to_rgb(hue, 0.58 * sc, 0.43, p->primary);
 		p->on_primary[0] = 1.0; p->on_primary[1] = 1.0; p->on_primary[2] = 1.0;
-		hsl_to_rgb(hue, 0.68, 0.88, p->primary_container);
-		hsl_to_rgb(hue, 0.55, 0.16, p->on_primary_container);
-		hsl_to_rgb(hue, 0.30, 0.87, p->secondary_container);
-		hsl_to_rgb(fmod(hue + 48.0, 360.0), 0.52, 0.44, p->tertiary);
-		hsl_to_rgb(hue, 0.14, 0.13, p->on_surface);
-		hsl_to_rgb(hue, 0.12, 0.36, p->on_surface_variant);
+		hsl_to_rgb(hue, 0.68 * sc, 0.88, p->primary_container);
+		hsl_to_rgb(hue, 0.55 * sc, 0.16, p->on_primary_container);
+		hsl_to_rgb(hue, 0.30 * sc, 0.87, p->secondary_container);
+		hsl_to_rgb(fmod(hue + 32.0, 360.0), 0.52 * sc, 0.44, p->tertiary);
+		hsl_to_rgb(hue, 0.14 * sc, 0.13, p->on_surface);
+		hsl_to_rgb(hue, 0.12 * sc, 0.36, p->on_surface_variant);
 	} else {
-		hsl_to_rgb(hue, 0.14, 0.09, p->surface);
-		hsl_to_rgb(hue, 0.16, 0.13, p->surface_container);
-		hsl_to_rgb(hue, 0.17, 0.18, p->surface_container_high);
-		hsl_to_rgb(hue, 0.15, 0.24, p->surface_container_highest);
-		hsl_to_rgb(hue, 0.72, 0.79, p->primary);
-		hsl_to_rgb(hue, 0.52, 0.16, p->on_primary);
-		hsl_to_rgb(hue, 0.42, 0.27, p->primary_container);
-		hsl_to_rgb(hue, 0.76, 0.89, p->on_primary_container);
-		hsl_to_rgb(hue, 0.24, 0.25, p->secondary_container);
-		hsl_to_rgb(fmod(hue + 48.0, 360.0), 0.58, 0.78, p->tertiary);
-		hsl_to_rgb(hue, 0.12, 0.91, p->on_surface);
-		hsl_to_rgb(hue, 0.13, 0.68, p->on_surface_variant);
+		hsl_to_rgb(hue, 0.14 * sc, 0.09, p->surface);
+		hsl_to_rgb(hue, 0.16 * sc, 0.13, p->surface_container);
+		hsl_to_rgb(hue, 0.17 * sc, 0.18, p->surface_container_high);
+		hsl_to_rgb(hue, 0.15 * sc, 0.24, p->surface_container_highest);
+		hsl_to_rgb(hue, 0.72 * sc, 0.79, p->primary);
+		hsl_to_rgb(hue, 0.52 * sc, 0.16, p->on_primary);
+		hsl_to_rgb(hue, 0.42 * sc, 0.27, p->primary_container);
+		hsl_to_rgb(hue, 0.76 * sc, 0.89, p->on_primary_container);
+		hsl_to_rgb(hue, 0.24 * sc, 0.25, p->secondary_container);
+		hsl_to_rgb(fmod(hue + 32.0, 360.0), 0.58 * sc, 0.78, p->tertiary);
+		hsl_to_rgb(hue, 0.12 * sc, 0.91, p->on_surface);
+		hsl_to_rgb(hue, 0.13 * sc, 0.68, p->on_surface_variant);
 	}
 }
 
@@ -4418,7 +4429,7 @@ static void refresh_network_bt_page(struct bar_app *app, bool rescan_wifi) {
 		  "printf '%s|%s\\n' \"${dev:-" "}\" \"${ip:---}\"; "
 		  "nmcli radio wifi 2>/dev/null || echo disabled; "
 		  "echo '---SEC---'; "
-		  "nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY dev wifi list --rescan yes 2>/dev/null | head -n 30; "
+		  "LC_ALL=C nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY dev wifi list --rescan yes 2>/dev/null | head -n 30; "
 		  "echo '---SEC---'; "
 		  "LC_ALL=C bluetoothctl show 2>/dev/null | awk '/Powered:/{print $2; f=1; exit} END{if(!f) print \"no\"}'; "
 		  "LC_ALL=C bluetoothctl devices 2>/dev/null | while read -r _ mac name; do "
@@ -4433,7 +4444,7 @@ static void refresh_network_bt_page(struct bar_app *app, bool rescan_wifi) {
 		  "printf '%s|%s\\n' \"${dev:-" "}\" \"${ip:---}\"; "
 		  "nmcli radio wifi 2>/dev/null || echo disabled; "
 		  "echo '---SEC---'; "
-		  "nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY dev wifi list --rescan no 2>/dev/null | head -n 30; "
+		  "LC_ALL=C nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY dev wifi list --rescan no 2>/dev/null | head -n 30; "
 		  "echo '---SEC---'; "
 		  "LC_ALL=C bluetoothctl show 2>/dev/null | awk '/Powered:/{print $2; f=1; exit} END{if(!f) print \"no\"}'; "
 		  "LC_ALL=C bluetoothctl devices 2>/dev/null | while read -r _ mac name; do "
@@ -5548,7 +5559,7 @@ static void poll_async_status(struct bar_app *app) {
 		"  tt=$(playerctl -p \"$p\" metadata --format '{{title}}|||{{artist}}|||{{mpris:artUrl}}' 2>/dev/null | tr -d '\\r\\n' || true); "
 		"  printf '%s|%s|||%s\\n' \"$st\" \"$tt\" \"$p\"; "
 		"else printf '|\\n'; fi; "
-		"nmcli -t -f ACTIVE,SSID dev wifi 2>/dev/null | sed -n 's/^yes://p' | head -n1";
+		"LC_ALL=C nmcli -t -f ACTIVE,SSID dev wifi 2>/dev/null | sed -n 's/^yes://p' | head -n1";
 	const char *const argv[] = {"/bin/sh", "-c", cmd, NULL};
 	GSubprocess *proc = g_subprocess_newv(argv,
 		G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL);
@@ -6400,6 +6411,86 @@ static GtkWidget *build_wallpaper_page(struct bar_app *app) {
 	return page;
 }
 
+struct launcher_smooth_scroll {
+	GtkWidget *sw;
+	double target_y;
+	double cur_y;
+	gint64 last_us;
+	guint tick_id;
+};
+
+static void launcher_smooth_scroll_free(gpointer data) {
+	struct launcher_smooth_scroll *ss = data;
+	if (ss->tick_id && ss->sw) {
+		gtk_widget_remove_tick_callback(ss->sw, ss->tick_id);
+		ss->tick_id = 0;
+	}
+	g_free(ss);
+}
+
+static gboolean on_launcher_smooth_tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
+	(void)w;
+	struct launcher_smooth_scroll *ss = data;
+	GtkAdjustment *vadj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(ss->sw));
+	if (!vadj) {
+		ss->tick_id = 0;
+		return G_SOURCE_REMOVE;
+	}
+	gint64 now_us = clock ? gdk_frame_clock_get_frame_time(clock) : g_get_monotonic_time();
+	double dt = (ss->last_us > 0) ? (double)(now_us - ss->last_us) / 1e6 : 0.016;
+	if (dt < 0.001) dt = 0.001;
+	if (dt > 0.05) dt = 0.05;
+	ss->last_us = now_us;
+
+	double lower = gtk_adjustment_get_lower(vadj);
+	double upper = gtk_adjustment_get_upper(vadj) - gtk_adjustment_get_page_size(vadj);
+	if (upper < lower) upper = lower;
+	if (ss->target_y < lower) ss->target_y = lower;
+	if (ss->target_y > upper) ss->target_y = upper;
+
+	double k = 1.0 - exp(-18.0 * dt);
+	ss->cur_y += (ss->target_y - ss->cur_y) * k;
+	if (fabs(ss->target_y - ss->cur_y) < 0.35) {
+		ss->cur_y = ss->target_y;
+		gtk_adjustment_set_value(vadj, ss->cur_y);
+		ss->tick_id = 0;
+		ss->last_us = 0;
+		return G_SOURCE_REMOVE;
+	}
+	gtk_adjustment_set_value(vadj, ss->cur_y);
+	return G_SOURCE_CONTINUE;
+}
+
+static gboolean on_launcher_smooth_scroll(GtkEventControllerScroll *ctrl,
+		double dx, double dy, gpointer data) {
+	(void)dx;
+	struct launcher_smooth_scroll *ss = data;
+	if (fabs(dy) < 1e-4) return FALSE;
+	GdkScrollUnit unit = gtk_event_controller_scroll_get_unit(ctrl);
+	if (unit != GDK_SCROLL_UNIT_WHEEL) {
+		/* Let high-resolution touchpad scroll glide natively */
+		return FALSE;
+	}
+	GtkAdjustment *vadj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(ss->sw));
+	if (!vadj) return FALSE;
+	double lower = gtk_adjustment_get_lower(vadj);
+	double upper = gtk_adjustment_get_upper(vadj) - gtk_adjustment_get_page_size(vadj);
+	if (upper < lower) upper = lower;
+	if (ss->tick_id == 0) {
+		ss->cur_y = gtk_adjustment_get_value(vadj);
+		ss->target_y = ss->cur_y;
+		ss->last_us = 0;
+	}
+	double step = 76.0;
+	ss->target_y += dy * step;
+	if (ss->target_y < lower) ss->target_y = lower;
+	if (ss->target_y > upper) ss->target_y = upper;
+	if (ss->tick_id == 0) {
+		ss->tick_id = gtk_widget_add_tick_callback(ss->sw, on_launcher_smooth_tick, ss, NULL);
+	}
+	return TRUE;
+}
+
 static GtkWidget *build_launcher_page(struct bar_app *app) {
 	GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
 	gtk_widget_add_css_class(page, "di-page");
@@ -6467,7 +6558,17 @@ static GtkWidget *build_launcher_page(struct bar_app *app) {
 	gtk_widget_set_vexpand(scroll, TRUE);
 	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
 		GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	gtk_scrolled_window_set_kinetic_scrolling(GTK_SCROLLED_WINDOW(scroll), TRUE);
 	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), app->flow_box);
+	{
+		struct launcher_smooth_scroll *ss = g_new0(struct launcher_smooth_scroll, 1);
+		ss->sw = scroll;
+		g_object_set_data_full(G_OBJECT(scroll), "smooth-scroll", ss, launcher_smooth_scroll_free);
+		GtkEventController *sc = gtk_event_controller_scroll_new(
+			GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
+		g_signal_connect(sc, "scroll", G_CALLBACK(on_launcher_smooth_scroll), ss);
+		gtk_widget_add_controller(scroll, sc);
+	}
 
 	gtk_widget_set_visible(cat_row, FALSE);
 	gtk_box_append(GTK_BOX(page), search_wrap);
@@ -11225,17 +11326,28 @@ static void append_v2_theme_css(GString *css, const struct bar_app *app, const s
 
 	/* Style-2 Unified Symmetry: ALL outer capsules 30px tall & 9px radius, inner chips 24px & 6px radius */
 	{
-		char ter[32], pric_s[32], onpric_s[32];
-		rgb_css(ter, sizeof(ter), m->tertiary, 1.0);
+		double seed_h = rgb_to_hue(app->seed_r, app->seed_g, app->seed_b);
+		double seed_sc = rgb_chroma_scale(app->seed_r, app->seed_g, app->seed_b);
+		double bt_rgb[3], vol_rgb[3];
+		if (lt) {
+			hsl_to_rgb(fmod(seed_h + 24.0, 360.0), 0.44 * seed_sc, 0.85, bt_rgb);
+			hsl_to_rgb(fmod(seed_h + 332.0, 360.0), 0.36 * seed_sc, 0.83, vol_rgb);
+		} else {
+			hsl_to_rgb(fmod(seed_h + 24.0, 360.0), 0.48 * seed_sc, 0.78, bt_rgb);
+			hsl_to_rgb(fmod(seed_h + 332.0, 360.0), 0.38 * seed_sc, 0.74, vol_rgb);
+		}
+		char bt_s[32], vol_s[32], pric_s[32], onpric_s[32];
+		rgb_css(bt_s, sizeof(bt_s), bt_rgb, 1.0);
+		rgb_css(vol_s, sizeof(vol_s), vol_rgb, 1.0);
 		rgb_css(pric_s, sizeof(pric_s), m->primary_container, 1.0);
 		rgb_css(onpric_s, sizeof(onpric_s), m->on_primary_container, 1.0);
 		const char *s2_bdr = lt ? "rgba(0,0,0,0.08)" : "rgba(255,255,255,0.08)";
 		const char *chip_wifi_bg = lt ? pric_s : pri;
 		const char *chip_wifi_fg = lt ? onpric_s : "#141619";
-		const char *chip_bt_bg   = lt ? "#f5d7b0" : ter;
-		const char *chip_bt_fg   = "#171419";
-		const char *chip_vol_bg  = lt ? "#bceac2" : "#c7f0cc";
-		const char *chip_vol_fg  = "#142217";
+		const char *chip_bt_bg   = bt_s;
+		const char *chip_bt_fg   = "#141619";
+		const char *chip_vol_bg  = vol_s;
+		const char *chip_vol_fg  = "#141619";
 		int outer_r = 13;
 		int chip_r = 9;
 
@@ -12861,40 +12973,7 @@ static void v2_draw_float_node(cairo_t *cr, double cx, double cy, double r_core,
 	double bx = nx - cw * 0.5;
 	double by = ny - ch * 0.5;
 
-	/* Draw bezier connector curve + dots ONLY when connected! */
-	if (draw_link) {
-		double ang = atan2(ny - cy, nx - cx);
-		double x0 = cx + cos(ang) * (r_core + 4.0);
-		double y0 = cy + sin(ang) * (r_core + 4.0);
-		double ex = nx, ey = ny;
-		if (fabs(nx - cx) > cw * 0.60) {
-			ex = (nx < cx) ? (bx + cw) : bx;
-			ey = ny;
-		} else {
-			ex = nx;
-			ey = (ny < cy) ? (by + ch) : by;
-		}
-		double mx = (x0 + ex) * 0.5;
-		double my = (y0 + ey) * 0.5;
-		cairo_new_path(cr);
-		cairo_set_line_width(cr, 1.4);
-		cairo_set_source_rgba(cr, accent[0], accent[1], accent[2], 0.44);
-		cairo_move_to(cr, x0, y0);
-		if (fabs(nx - cx) > cw * 0.60) {
-			cairo_curve_to(cr, mx, y0, mx, ey, ex, ey);
-		} else {
-			cairo_curve_to(cr, x0, my, ex, my, ex, ey);
-		}
-		cairo_stroke(cr);
-
-		cairo_set_source_rgba(cr, accent[0], accent[1], accent[2], 0.80);
-		cairo_new_path(cr);
-		cairo_arc(cr, x0, y0, 2.5, 0.0, 2.0 * M_PI);
-		cairo_fill(cr);
-		cairo_new_path(cr);
-		cairo_arc(cr, ex, ey, 2.5, 0.0, 2.0 * M_PI);
-		cairo_fill(cr);
-	}
+	(void)cx; (void)cy; (void)r_core; (void)draw_link;
 
 	/* Crisp subtle 2px shadow underneath card */
 	cairo_rounded_rect(cr, bx, by + 2.0, cw, ch, 14.0);
