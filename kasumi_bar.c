@@ -938,8 +938,8 @@ static cairo_surface_t *render_text_to_surface(const char *txt,
 
 static void rebuild_ws_surfaces(struct bar_app *app) {
 	static const double light_fg[3] = { 0.96, 0.97, 0.98 };
-	const double *inact = (app->is_light_theme && !app->bar_glass)
-		? light_fg : app->m3.on_surface_variant;
+	(void)light_fg;
+	const double *inact = app->m3.on_surface_variant;
 	const double *act = app->m3.on_primary;
 
 	for (int i = 0; i < MAX_WORKSPACES; i++) {
@@ -1041,9 +1041,7 @@ static void apply_m3_theme_css_pal(struct bar_app *app, const struct m3_palette 
 		}
 		bar_bg_color = bar_bg_buf;
 	}
-	bool bar_use_dark_fg = (app->bar_style == 0)
-		? (app->bar_glass ? app->is_light_theme : !app->is_light_theme)
-		: app->is_light_theme;
+	bool bar_use_dark_fg = app->is_light_theme;
 	const char *sb_fg = bar_use_dark_fg
 		? "rgba(20, 20, 24, 0.94)" : "rgba(245, 245, 247, 0.96)";
 	const char *sb_shadow = "none";
@@ -1597,9 +1595,7 @@ static void on_vector_icon_draw(GtkDrawingArea *area, cairo_t *cr, int width, in
 		lerp_d(0.71, 0.12, app->theme_light_blend),
 	};
 
-	double bar_fg_c = app->bar_glass
-		? (app->is_light_theme ? 0.08 : 0.96)
-		: lerp_d(0.08, 1.0, app->theme_light_blend);
+	double bar_fg_c = lerp_d(0.96, 0.08, app->theme_light_blend);
 	double bar_fg_rgb[3] = {bar_fg_c, bar_fg_c, bar_fg_c};
 
 	bool tint = true;
@@ -8076,10 +8072,21 @@ static void sync_bar_glass_blur(struct bar_app *app) {
 		int r = (app->bar_glass_radius >= 0 && app->bar_glass_radius <= 24)
 			? app->bar_glass_radius : 12;
 		double b = clamp_d(app->bar_glass_blur, 0.0, 1.0);
-		int bw = ow - 20;
-		int nr = (r > 14) ? 14 : r;
+		int bx = 10, by = 4, bw = ow - 20, bh = 36;
+		if (app->bar_root && app->bar_win) {
+			graphene_rect_t bounds;
+			if (gtk_widget_compute_bounds(app->bar_root, app->bar_win, &bounds) &&
+					bounds.size.width > 20.0f && bounds.size.height > 8.0f) {
+				bx = 10 + (int)floor((double)bounds.origin.x);
+				by = (int)floor((double)bounds.origin.y);
+				bw = (int)ceil((double)bounds.size.width);
+				bh = (int)ceil((double)bounds.size.height);
+			}
+		}
+		int max_r = (bh > 2) ? (bh / 2) : 14;
+		int nr = (r > max_r) ? max_r : r;
 		char cmd[96];
-		snprintf(cmd, sizeof(cmd), "ISLAND_BLUR 10 4 %d 28 %d %.3f\n", bw, nr, b);
+		snprintf(cmd, sizeof(cmd), "ISLAND_BLUR %d %d %d %d %d %.3f\n", bx, by, bw, bh, nr, b);
 		ipc_send(app, cmd);
 	} else {
 		ipc_send(app, "ISLAND_BLUR 0\n");
@@ -12367,11 +12374,21 @@ static void on_hub_dash_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gp
 	int yr = tm_n.tm_year + 1900;
 	int mo = tm_n.tm_mon;
 	char mbuf[32];
-	snprintf(mbuf, sizeof(mbuf), "%d 年 %d 月", yr, mo + 1);
+	if (is_zh_locale()) {
+		snprintf(mbuf, sizeof(mbuf), "%d 年 %d 月", yr, mo + 1);
+	} else {
+		static const char *const en_months[12] = {
+			"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+			"Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+		};
+		snprintf(mbuf, sizeof(mbuf), "%s %d", en_months[mo % 12], yr);
+	}
 	double gx = 84.0;
 	double gw = cal_w - gx - 12.0;
 	v2_draw_text(cr, mbuf, gx + gw * 0.5, bot_y + 20, "Sans Bold 12", fg[0], fg[1], fg[2], 1.0, 1);
-	const char *dows[7] = {"日", "一", "二", "三", "四", "五", "六"};
+	static const char *const dows_zh[7] = {"日", "一", "二", "三", "四", "五", "六"};
+	static const char *const dows_en[7] = {"Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"};
+	const char *const *dows = is_zh_locale() ? dows_zh : dows_en;
 	double cell_w = gw / 7.0;
 	for (int d = 0; d < 7; d++) {
 		v2_draw_text(cr, dows[d], gx + cell_w * (d + 0.5), bot_y + 42,
