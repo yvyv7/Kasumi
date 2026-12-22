@@ -2505,8 +2505,8 @@ static gboolean on_island_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer
 	app->isl_last_us = now_us;
 	double dt = (double)dt_us / 1000000.0;
 
-	double k = (app->island_phase == ANIM_CLOSING) ? 680.0 : 520.0;
-	double damp = (app->island_phase == ANIM_CLOSING) ? 52.0 : 44.0;
+	double k = (app->island_phase == ANIM_CLOSING) ? 290.0 : 210.0;
+	double damp = (app->island_phase == ANIM_CLOSING) ? 33.0 : 27.0;
 
 	spring_step(&app->isl_x, &app->isl_vx, app->isl_tx, k, damp, dt);
 	spring_step(&app->isl_y, &app->isl_vy, app->isl_ty, k, damp, dt);
@@ -2515,9 +2515,9 @@ static gboolean on_island_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer
 	if (app->isl_w < 40.0) app->isl_w = 40.0;
 	if (app->isl_h < 24.0) app->isl_h = 24.0;
 
-	app->isl_r = lerp_d(app->isl_r, app->isl_tr, 1.0 - exp(-26.0 * dt));
+	app->isl_r = lerp_d(app->isl_r, app->isl_tr, 1.0 - exp(-15.0 * dt));
 	double target_a = (app->island_phase == ANIM_CLOSING) ? 0.0 : 1.0;
-	app->isl_alpha = lerp_d(app->isl_alpha, target_a, 1.0 - exp(-30.0 * dt));
+	app->isl_alpha = lerp_d(app->isl_alpha, target_a, 1.0 - exp(-16.0 * dt));
 
 	sync_island_widgets(app);
 
@@ -11241,12 +11241,12 @@ static void append_v2_theme_css(GString *css, const struct bar_app *app, const s
 		".dock-drawer-glass .dock-drawer-handle { background-color: rgba(255,255,255,0.36); }\n"
 		".dock-drawer-glass button.dock-app-tile:hover { background-color: rgba(255,255,255,0.14); }\n"
 		".dock-drawer-glass .dock-app-lbl { color: rgba(244,247,252,0.95); text-shadow: 0 1px 2px rgba(0,0,0,0.35); }\n"
-		/* 2. Single Dynamic Island — Floating Capsule + Crisp Press-Pop Click */
+		/* 2. Single Dynamic Island — Floating Capsule + Smooth Depth-Press & Lift */
 		"@keyframes notch-jelly { "
-		"  0%%   { transform: scale(1.00); } "
-		"  28%%  { transform: scale(0.94); } "
-		"  62%%  { transform: scale(1.02); } "
-		"  100%% { transform: scale(1.00); } "
+		"  0%%   { transform: translateY(0px) scale(1.00); opacity: 1.00; } "
+		"  24%%  { transform: translateY(3px) scale(0.86); opacity: 0.88; } "
+		"  62%%  { transform: translateY(-4px) scale(1.10); opacity: 1.00; } "
+		"  100%% { transform: translateY(0px) scale(1.00); opacity: 1.00; } "
 		"}\n"
 		"button.sb-notch-pill { "
 		"min-width: 124px; min-height: 28px; margin: 3px 0 0 0; padding: 0 18px; "
@@ -11257,7 +11257,7 @@ static void append_v2_theme_css(GString *css, const struct bar_app *app, const s
 		"transition: background-color 200ms ease; }\n"
 		"button.sb-notch-pill label { color: %s; font-weight: 900; font-size: 13.5px; letter-spacing: 1.5px; }\n"
 		"button.sb-notch-pill:hover { min-width: 124px; background-image: none; background-color: %s; border: none; box-shadow: none; outline: none; }\n"
-		"button.sb-notch-pill.sb-notch-jelly { animation: notch-jelly 480ms cubic-bezier(0.22, 1.0, 0.36, 1.0); }\n"
+		"button.sb-notch-pill.sb-notch-jelly { animation: notch-jelly 780ms cubic-bezier(0.16, 1.0, 0.30, 1.0); }\n"
 		/* 2b. Style-2 Floating Borderless Capsules + Micro-zoom Hover */
 		".sb-bar-s2 { background-color: transparent; border: none; box-shadow: none; padding: 0 6px; }\n"
 		".sb-bar-s2 .sb-lbl, .sb-bar-s2 .sb-num { color: %s; font-size: 14px; text-shadow: none; }\n"
@@ -12169,7 +12169,7 @@ static void on_notch_clicked(GtkButton *btn, gpointer data) {
 	struct bar_app *app = data;
 	gtk_widget_remove_css_class(GTK_WIDGET(btn), "sb-notch-jelly");
 	gtk_widget_add_css_class(GTK_WIDGET(btn), "sb-notch-jelly");
-	g_timeout_add(560, notch_jelly_clear_cb, g_object_ref(btn));
+	g_timeout_add(860, notch_jelly_clear_cb, g_object_ref(btn));
 	toggle_island(app, ISLAND_SINGLE_HUB, GTK_WIDGET(btn));
 }
 
