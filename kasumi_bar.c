@@ -18051,6 +18051,8 @@ static GtkWidget *build_single_hub_page(struct bar_app *app) {
 		G_CALLBACK(on_hub_pin_clicked));
 	GtkWidget *set_chip = make_ref_chip(app, "󰒓", TR("设置", "Settings"),
 		G_CALLBACK(on_hub_settings_clicked));
+	GtkWidget *pwr_chip = make_ref_chip(app, "󰐥", TR("电源", "Power"),
+		G_CALLBACK(on_hub_power_clicked));
 	GtkWidget *close_chip = make_ref_chip(app, "󰅖", TR("收起", "Close"),
 		G_CALLBACK(on_hub_close_clicked));
 	gtk_widget_add_css_class(close_chip, "ref-chip-danger");
@@ -18064,6 +18066,7 @@ static GtkWidget *build_single_hub_page(struct bar_app *app) {
 	gtk_box_append(GTK_BOX(app->hub_chips), app->hub_wp_chip);
 	gtk_box_append(GTK_BOX(app->hub_chips), app->hub_pin_chip);
 	gtk_box_append(GTK_BOX(app->hub_chips), set_chip);
+	gtk_box_append(GTK_BOX(app->hub_chips), pwr_chip);
 	gtk_box_append(GTK_BOX(app->hub_chips), close_chip);
 	gtk_overlay_add_overlay(GTK_OVERLAY(page), app->hub_chips);
 
