@@ -1,5 +1,16 @@
+# Kasumi
+
+A lightweight tiling Wayland desktop environment written in C, built on `wlroots-0.20` and GTK4, featuring a built-in Dynamic Island–style status bar.
+
+## Core Components
+
+- `kasumi.c`: Tiling Wayland compositor
+- `kasumi_bar.c`: Dynamic Island–style status bar (`ISLAND_PILL_PREVIEW` hover preview, spring animations, workspace indicator dots, and unified Wi-Fi / Bluetooth / Weather / Performance panels)
+
+## Installation & Usage
+
 ```bash
-git clone https://github.com/yvyv7/kasumi.git
+git clone [https://github.com/yvyv7/kasumi.git](https://github.com/yvyv7/kasumi.git)
 cd kasumi
 chmod +x install.sh
 ./install.sh
@@ -7,6 +18,5 @@ chmod +x install.sh
 ```
 
 
-<img width="1920" height="1200" alt="screenshot_20261221_232803" src="https://github.com/user-attachments/assets/1f6ea96d-91a5-4822-9ec6-01e731cd6e89" />
-<img width="1920" height="1200" alt="screenshot_20261221_233047" src="https://github.com/user-attachments/assets/421c86a0-7ac3-466a-ac36-076e9d308a07" />
-<img width="1920" height="1200" alt="screenshot_20261221_232942" src="https://github.com/user-attachments/assets/c36e21ee-2f93-4f56-a934-a44637395fc5" />
+<img width="3920" height="2480" alt="kasumi_1_4" src="https://github.com/user-attachments/assets/3b50365c-1618-4cb5-a139-be82d2dad2fc" />
+<img width="1960" height="2480" alt="kasumi_5_6" src="https://github.com/user-attachments/assets/f580fabe-57b7-4001-88ea-f0c279036003" />
