@@ -89,7 +89,7 @@
 #define CORNER_CS (CORNER_R + BORDER_PX)
 #define BAR_MARGIN_X 10
 #define BAR_TOP 0
-#define BAR_HEIGHT 42
+#define BAR_HEIGHT 62
 #define MAX_WORKSPACES 9
 #define MAX_SUPPRESSED_KEYS 16
 
@@ -283,6 +283,7 @@ struct tiny_server {
 	struct wl_listener session_active;
 	struct wl_list toplevels; /* ordered left-to-right for strip */
 	struct tiny_toplevel *focused_toplevel;
+	bool focus_island_pending;
 	struct tiny_toplevel *bar_tl;
 	struct tiny_toplevel *launcher_tl;
 	struct tiny_toplevel *menu_tl;
@@ -291,6 +292,7 @@ struct tiny_server {
 	struct tiny_toplevel *dock_tl;
 	bool dock_enabled;
 	int dock_inset;
+	int bar_inset;
 	bool widget_edit_mode;
 	bool dock_blur_active;
 	int dock_blur_x, dock_blur_y, dock_blur_w, dock_blur_h, dock_blur_r;
@@ -358,6 +360,14 @@ struct tiny_server {
 	struct wl_listener new_output;
 
 	int scroll_x;
+	bool resize_anchor_left;
+	int resize_anchor_screen_x;
+	pixman_region32_t isl_blur_clip;
+	bool isl_blur_clip_valid;
+	int isl_blur_cx, isl_blur_cy, isl_blur_cw, isl_blur_ch, isl_blur_cr, isl_blur_cobw, isl_blur_cobh;
+	pixman_region32_t dock_blur_clip;
+	bool dock_blur_clip_valid;
+	int dock_blur_cx, dock_blur_cy, dock_blur_cw, dock_blur_ch, dock_blur_cr, dock_blur_cobw, dock_blur_cobh;
 	uint32_t mod_mask;
 	const char *mod_name;
 
@@ -365,6 +375,8 @@ struct tiny_server {
 	bool overview_active;
 	double overview_t;
 	double overview_scroll_y;
+	bool ov_exit_scroll_active;
+	double ov_exit_from_scroll_y;
 	double overview_scroll_vel;
 	double ov_wheel_accum;
 	struct timespec ov_last_ts;
@@ -497,6 +509,10 @@ struct tiny_toplevel {
 	double ov_anim_t;
 	double ov_anim_from_rx, ov_anim_from_ry;
 	float ov_anim_from_alpha;
+	pixman_region32_t cached_clip;
+	bool cached_clip_valid;
+	int cached_clip_wx, cached_clip_wy, cached_clip_w, cached_clip_h, cached_clip_obw, cached_clip_obh;
+	int8_t blur_cached; /* 0 = unknown, 1 = no, 2 = yes */
 };
 
 #define SPLIT_LEAF 0
@@ -963,11 +979,20 @@ static void ipc_send_window_list(struct tiny_server *server) {
 		ipc_send_str(server, line);
 	}
 	ipc_send_str(server, "WIN_END\n");
+	{
+		struct tiny_toplevel *ft = server->focused_toplevel;
+		bool fs = ft && ft->role == TINY_ROLE_WINDOW && ft->fullscreen;
+		ipc_send_str(server, fs ? "FULLSCREEN 1\n" : "FULLSCREEN 0\n");
+	}
+}
+
+static int get_bar_height(struct tiny_server *server) {
+	return (server && server->bar_inset > 0) ? server->bar_inset : BAR_HEIGHT;
 }
 
 static int get_top_inset(struct tiny_server *server) {
 	if (server->bar_tl && server->bar_tl->mapped) {
-		return BAR_TOP + BAR_HEIGHT;
+		return BAR_TOP + get_bar_height(server);
 	}
 	return 0;
 }
@@ -1031,7 +1056,7 @@ static void ensure_corner_textures(struct tiny_server *server) {
 
 static void update_toplevel_borders(struct tiny_toplevel *tl) {
 	for (int i = 0; i < 4; i++) {
-		if (tl->borders[i]) {
+		if (tl->borders[i] && tl->borders[i]->node.enabled) {
 			wlr_scene_node_set_enabled(&tl->borders[i]->node, false);
 		}
 	}
@@ -2525,16 +2550,15 @@ static void relayout_tiled(struct tiny_server *server, bool adjust_scroll) {
 		}
 		int bx = out_box.x + BAR_MARGIN_X;
 		int by = out_box.y + BAR_TOP;
-		view_set_geometry(server->bar_tl, bx, by, bw, BAR_HEIGHT);
+		view_set_geometry(server->bar_tl, bx, by, bw, get_bar_height(server));
 		wlr_scene_node_set_enabled(&server->bar_tl->scene_tree->node, true);
 		wlr_scene_node_set_position(&server->bar_tl->scene_tree->node, bx, by);
 	}
 	if (server->launcher_tl && server->launcher_tl->mapped) {
 		int lw = out_box.width;
-		int lh = out_box.height - top_inset;
-		if (lh < 200) lh = out_box.height;
+		int lh = out_box.height;
 		int lx = out_box.x;
-		int ly = out_box.y + top_inset;
+		int ly = out_box.y;
 		view_set_geometry(server->launcher_tl, lx, ly, lw, lh);
 		wlr_scene_node_set_enabled(&server->launcher_tl->scene_tree->node, true);
 		wlr_scene_node_set_position(&server->launcher_tl->scene_tree->node, lx, ly);
@@ -2789,6 +2813,7 @@ static void relayout_tiled(struct tiny_server *server, bool adjust_scroll) {
 		max_scroll = 0;
 	}
 
+	bool keep_left_anchor = false;
 	if (adjust_scroll && server->focused_toplevel &&
 			!server->focused_toplevel->floating &&
 			!server->focused_toplevel->fullscreen &&
@@ -2798,16 +2823,31 @@ static void relayout_tiled(struct tiny_server *server, bool adjust_scroll) {
 		int left_edge = out_box.x + STRIP_GAP;
 		int right_edge = out_box.x + out_box.width - STRIP_GAP;
 
-		if (f->x - server->scroll_x < left_edge) {
-			server->scroll_x = f->x - left_edge;
-		} else if (f->x + fw - server->scroll_x > right_edge) {
-			server->scroll_x = f->x + fw - right_edge;
+		if (server->resize_anchor_left && col_count >= 2) {
+			int desired_scroll = f->x - server->resize_anchor_screen_x;
+			if (f->x + fw - desired_scroll > right_edge) {
+				desired_scroll = f->x + fw - right_edge;
+			}
+			if (f->x - desired_scroll < left_edge) {
+				desired_scroll = f->x - left_edge;
+			}
+			if (desired_scroll < 0) {
+				desired_scroll = 0;
+			}
+			server->scroll_x = desired_scroll;
+			keep_left_anchor = true;
+		} else {
+			if (f->x - server->scroll_x < left_edge) {
+				server->scroll_x = f->x - left_edge;
+			} else if (f->x + fw - server->scroll_x > right_edge) {
+				server->scroll_x = f->x + fw - right_edge;
+			}
 		}
 	}
 
 	if (tiled_count == 0 || server->scroll_x < 0) {
 		server->scroll_x = 0;
-	} else if (server->scroll_x > max_scroll) {
+	} else if (!keep_left_anchor && server->scroll_x > max_scroll) {
 		server->scroll_x = max_scroll;
 	}
 
@@ -3359,10 +3399,15 @@ static void switch_workspace(struct tiny_server *server, int ws) {
 	server->current_workspace = ws;
 	server->scroll_x = (ws >= 1 && ws <= MAX_WORKSPACES) ? server->ws_scroll_x[ws] : 0;
 	if (old_ws != ws) {
-		server->ws_anim_active = true;
-		server->ws_anim_from = old_ws;
-		server->ws_anim_to = ws;
-		server->ws_anim_t = 0.0;
+		if (server->overview_active || server->overview_t > 0.001) {
+			server->ws_anim_active = false;
+			server->ws_anim_t = 1.0;
+		} else {
+			server->ws_anim_active = true;
+			server->ws_anim_from = old_ws;
+			server->ws_anim_to = ws;
+			server->ws_anim_t = 0.0;
+		}
 	}
 
 	struct tiny_toplevel *target = find_first_on_workspace(server, ws);
@@ -3386,6 +3431,7 @@ static void set_overview_active(struct tiny_server *server, bool active) {
 		if (server->launcher_tl) ipc_send_str(server, "HIDE_LAUNCHER\n");
 		if (server->menu_tl) ipc_send_str(server, "HIDE_MENU\n");
 		server->overview_active = true;
+		server->ov_exit_scroll_active = false;
 		server->ov_wheel_accum = 0.0;
 		server->overview_scroll_y = (double)(server->current_workspace - 1);
 		server->overview_scroll_vel = 0.0;
@@ -3393,6 +3439,8 @@ static void set_overview_active(struct tiny_server *server, bool active) {
 	} else {
 		server->overview_active = false;
 		server->ov_wheel_accum = 0.0;
+		server->ov_exit_from_scroll_y = server->overview_scroll_y;
+		server->ov_exit_scroll_active = true;
 		server->overview_scroll_vel = 0.0;
 		server->ov_drag_tl = NULL;
 		server->ov_dragging = false;
@@ -3410,10 +3458,22 @@ static void set_overview_active(struct tiny_server *server, bool active) {
 	schedule_all_outputs(server);
 }
 
+static inline double overview_ease_val(const struct tiny_server *server) {
+	double t = server->overview_t;
+	if (t <= 0.0) return 0.0;
+	if (t >= 1.0) return 1.0;
+	if (server->overview_active) {
+		/* Entering overview: ease-out (fast start, smooth settle at t=1) */
+		double inv = 1.0 - t;
+		return 1.0 - inv * inv * inv;
+	}
+	/* Exiting overview: ease-out on exit progress p = 1 - t (fast start, smooth settle at t=0) */
+	return t * t * t;
+}
+
 static void overview_card_box(struct tiny_server *server, int out_x, int out_y,
 		int out_w, int out_h, int ws, struct wlr_box *out, double *out_scale) {
-	double t = server->overview_t;
-	double ease = 1.0 - pow(1.0 - t, 3.0);
+	double ease = overview_ease_val(server);
 	/* Crisp centered enlarged workspace strip (matching reference overview) */
 	double scale = 1.0 + (0.64 - 1.0) * ease;
 	double cw = (double)out_w * scale;
@@ -3810,6 +3870,7 @@ static void toggle_fullscreen(struct tiny_toplevel *tl) {
 		}
 	}
 	relayout_tiled(server, true);
+	ipc_send_window_list(server);
 }
 
 static struct tiny_split_node *split_tree_find_leaf(struct tiny_split_node *n,
@@ -4066,7 +4127,10 @@ static bool handle_niri_keybinding(struct tiny_server *server, xkb_keysym_t sym,
 				double nr = focused->width_ratio - 0.10;
 				if (nr <= 0.22) nr = 0.20;
 				sync_column_width_ratio(focused, nr, false);
+				server->resize_anchor_left = true;
+				server->resize_anchor_screen_x = focused->x - server->scroll_x;
 				relayout_tiled_anim(server, true, focused);
+				server->resize_anchor_left = false;
 			}
 		}
 		return true;
@@ -4079,7 +4143,10 @@ static bool handle_niri_keybinding(struct tiny_server *server, xkb_keysym_t sym,
 				double nr = focused->width_ratio + 0.10;
 				if (nr >= 0.96) nr = 1.0;
 				sync_column_width_ratio(focused, nr, false);
+				server->resize_anchor_left = true;
+				server->resize_anchor_screen_x = focused->x - server->scroll_x;
 				relayout_tiled_anim(server, true, focused);
+				server->resize_anchor_left = false;
 			}
 		}
 		return true;
@@ -4128,8 +4195,19 @@ static bool handle_niri_keybinding(struct tiny_server *server, xkb_keysym_t sym,
 		return true;
 	}
 
-	if (sym >= XKB_KEY_1 && sym <= XKB_KEY_9) {
-		int ws = (int)(sym - XKB_KEY_1 + 1);
+	if (sym == XKB_KEY_Page_Up || sym == XKB_KEY_Prior) {
+		int ws = server->current_workspace - 1;
+		if (ws >= 1) {
+			if (shift) {
+				move_toplevel_to_workspace(focused, ws);
+			} else {
+				switch_workspace(server, ws);
+			}
+		}
+		return true;
+	}
+	if (sym == XKB_KEY_Page_Down || sym == XKB_KEY_Next) {
+		int ws = server->current_workspace + 1;
 		if (ws <= server->num_workspaces) {
 			if (shift) {
 				move_toplevel_to_workspace(focused, ws);
@@ -6893,8 +6971,12 @@ static void handle_view_map(struct tiny_toplevel *tl) {
 	if (tl->role == TINY_ROLE_LAUNCHER) {
 		server->launcher_tl = tl;
 		wlr_scene_node_set_enabled(&tl->scene_tree->node, true);
+		wlr_scene_node_raise_to_top(&tl->scene_tree->node);
 		relayout_tiled(server, false);
-		focus_toplevel(tl);
+		if (server->focus_island_pending) {
+			server->focus_island_pending = false;
+			focus_toplevel(tl);
+		}
 		schedule_all_outputs(server);
 		return;
 	}
@@ -7259,8 +7341,15 @@ static void xdg_toplevel_commit(struct wl_listener *listener, void *data) {
 		wlr_output_layout_get_box(tl->server->output_layout, NULL, &out_box);
 		if (tl->role == TINY_ROLE_BAR) {
 			int bw = (out_box.width > 2 * BAR_MARGIN_X) ? (out_box.width - 2 * BAR_MARGIN_X) : 1200;
-			view_set_geometry(tl, out_box.x + BAR_MARGIN_X, out_box.y + BAR_TOP, bw, BAR_HEIGHT);
-		} else if (tl->role == TINY_ROLE_LAUNCHER || tl->role == TINY_ROLE_MENU ||
+			view_set_geometry(tl, out_box.x + BAR_MARGIN_X, out_box.y + BAR_TOP, bw, get_bar_height(tl->server));
+		} else if (tl->role == TINY_ROLE_LAUNCHER) {
+			/* Dynamic-island overlay: cover the whole output, including the
+			 * bar strip, so the island's own top margin (8px) sits above the
+			 * bar. The bar restricts input to the island rect. */
+			int ow = (out_box.width > 0) ? out_box.width : 1280;
+			int oh = (out_box.height > 0) ? out_box.height : 720;
+			view_set_geometry(tl, out_box.x, out_box.y, ow, oh);
+		} else if (tl->role == TINY_ROLE_MENU ||
 				tl->role == TINY_ROLE_DRAW || tl->role == TINY_ROLE_HOTKEYS ||
 				tl->role == TINY_ROLE_DOCK) {
 			int top_inset = get_top_inset(tl->server);
@@ -7358,6 +7447,10 @@ static void xdg_toplevel_destroy(struct wl_listener *listener, void *data) {
 	}
 	if (!wl_list_empty(&tl->link)) {
 		wl_list_remove(&tl->link);
+	}
+	if (tl->cached_clip_valid) {
+		pixman_region32_fini(&tl->cached_clip);
+		tl->cached_clip_valid = false;
 	}
 	if (tl->scene_tree) {
 		wlr_scene_node_destroy(&tl->scene_tree->node);
@@ -7752,6 +7845,10 @@ static void xwayland_surface_destroy(struct wl_listener *listener, void *data) {
 	}
 	if (!wl_list_empty(&tl->link)) {
 		wl_list_remove(&tl->link);
+	}
+	if (tl->cached_clip_valid) {
+		pixman_region32_fini(&tl->cached_clip);
+		tl->cached_clip_valid = false;
 	}
 	if (tl->scene_tree) {
 		wlr_scene_node_destroy(&tl->scene_tree->node);
@@ -8161,6 +8258,38 @@ static void render_ov_window(struct tiny_server *server, struct wlr_render_pass 
 	} else {
 		pixman_region32_init_rect(&win_clip, 0, clip_y, wo->width, clip_h);
 	}
+	if (server->blur_bg_tex && rw > 0 && rh > 0 && ob->width > 0 && ob->height > 0) {
+		if (tl->blur_cached == 0) {
+			const char *aid = (tl->type == TINY_VIEW_XDG && tl->xdg_toplevel)
+				? tl->xdg_toplevel->app_id
+				: (tl->xwayland_surface ? tl->xwayland_surface->class : NULL);
+			if (aid && aid[0]) {
+				tl->blur_cached = (strstr(aid, "kitty") || strstr(aid, "Alacritty") ||
+					strstr(aid, "alacritty") || strstr(aid, "org.tinyniri.files")) ? 2 : 1;
+			}
+		}
+		if (tl->blur_cached == 2) {
+			double wx_d = (double)tl->scene_tree->node.x - (double)ob->x;
+			double wy_d = (double)tl->scene_tree->node.y - (double)ob->y;
+			double bw = (double)server->blur_bg_tex->width;
+			double bh = (double)server->blur_bg_tex->height;
+			double sx0 = fmax(0.0, fmin(bw - 1.0, (wx_d / (double)ob->width) * bw));
+			double sy0 = fmax(0.0, fmin(bh - 1.0, (wy_d / (double)ob->height) * bh));
+			double sw = fmax(1.0, fmin(bw - sx0, (((double)rw / fmax(0.01, scale)) / (double)ob->width) * bw));
+			double sh = fmax(1.0, fmin(bh - sy0, (((double)rh / fmax(0.01, scale)) / (double)ob->height) * bh));
+			float ba_blur = (alpha > 0.0f && alpha < 0.995f) ? alpha : 1.0f;
+			struct wlr_render_texture_options bopt = {
+				.texture = server->blur_bg_tex,
+				.src_box = { sx0, sy0, sw, sh },
+				.dst_box = { rx, ry, rw, rh },
+				.alpha = (ba_blur < 0.995f) ? &ba_blur : NULL,
+				.clip = &win_clip,
+				.filter_mode = WLR_SCALE_FILTER_BILINEAR,
+				.blend_mode = (ba_blur < 0.995f) ? WLR_RENDER_BLEND_MODE_PREMULTIPLIED : WLR_RENDER_BLEND_MODE_NONE,
+			};
+			wlr_render_pass_add_texture(pass, &bopt);
+		}
+	}
 	struct ov_render_ctx ctx = {
 		.pass = pass,
 		.tl = tl,
@@ -8233,7 +8362,7 @@ static void render_overview_frame(struct tiny_output *output, const struct times
 		return;
 	}
 
-	double ease = 1.0 - pow(1.0 - server->overview_t, 3.0);
+	double ease = overview_ease_val(server);
 	float alpha_t = (float)ease;
 
 	/* Overview blurred wallpaper backdrop with subtle dark vignette */
@@ -8337,7 +8466,10 @@ static void render_overview_frame(struct tiny_output *output, const struct times
 					py = tl->ov_anim_from_ry + (py - tl->ov_anim_from_ry) * e;
 				}
 				bool focused = (tl == server->focused_toplevel && ws == server->current_workspace);
-				float win_alpha = focused ? 1.0f : (ws == server->current_workspace ? 0.88f : 0.72f);
+				float base_alpha = focused ? 1.0f : (ws == server->current_workspace ? 0.88f : 0.72f);
+				float win_alpha = (ws == server->current_workspace)
+					? (1.0f + (base_alpha - 1.0f) * alpha_t)
+					: base_alpha;
 				render_ov_window(server, pass, wo, &ob, tl, px, py, scale,
 					win_alpha, card.y, card.height, focused, now);
 			}
@@ -8420,6 +8552,56 @@ static void render_overview_frame(struct tiny_output *output, const struct times
 			0.68f, 0, wo->height, true, now);
 	}
 
+	if (server->isl_blur_active && server->blur_bg_tex &&
+			server->isl_blur_w > 8 && server->isl_blur_h > 8 &&
+			server->isl_blur_alpha > 0.01f && ob.width > 0 && ob.height > 0) {
+		int bx = server->isl_blur_x;
+		int by = server->isl_blur_y;
+		int bw_i = server->isl_blur_w;
+		int bh_i = server->isl_blur_h;
+		int br = server->isl_blur_r;
+		if (br < 4) br = 4;
+		if (br * 2 > bw_i) br = bw_i / 2;
+		if (br * 2 > bh_i) br = bh_i / 2;
+		double tex_w = (double)server->blur_bg_tex->width;
+		double tex_h = (double)server->blur_bg_tex->height;
+		double sx0 = fmax(0.0, fmin(tex_w - 1.0, ((double)bx / (double)ob.width) * tex_w));
+		double sy0 = fmax(0.0, fmin(tex_h - 1.0, ((double)by / (double)ob.height) * tex_h));
+		double sw = fmax(1.0, fmin(tex_w - sx0, ((double)bw_i / (double)ob.width) * tex_w));
+		double sh = fmax(1.0, fmin(tex_h - sy0, ((double)bh_i / (double)ob.height) * tex_h));
+		if (!server->isl_blur_clip_valid ||
+				server->isl_blur_cx != bx || server->isl_blur_cy != by ||
+				server->isl_blur_cw != bw_i || server->isl_blur_ch != bh_i ||
+				server->isl_blur_cr != br ||
+				server->isl_blur_cobw != ob.width || server->isl_blur_cobh != ob.height) {
+			if (server->isl_blur_clip_valid) {
+				pixman_region32_fini(&server->isl_blur_clip);
+			}
+			build_rounded_clip_r(&server->isl_blur_clip, bx, by, bw_i, bh_i, br);
+			pixman_region32_intersect_rect(&server->isl_blur_clip, &server->isl_blur_clip, 0, 0, ob.width, ob.height);
+			server->isl_blur_cx = bx;
+			server->isl_blur_cy = by;
+			server->isl_blur_cw = bw_i;
+			server->isl_blur_ch = bh_i;
+			server->isl_blur_cr = br;
+			server->isl_blur_cobw = ob.width;
+			server->isl_blur_cobh = ob.height;
+			server->isl_blur_clip_valid = true;
+		}
+		float ba = fmax(0.0f, fmin(1.0f, server->isl_blur_alpha)) * (1.0f - alpha_t);
+		if (ba > 0.01f) {
+			struct wlr_render_texture_options bopt = {
+				.texture = server->blur_bg_tex,
+				.src_box = { sx0, sy0, sw, sh },
+				.dst_box = { bx, by, bw_i, bh_i },
+				.alpha = &ba,
+				.clip = &server->isl_blur_clip,
+				.filter_mode = WLR_SCALE_FILTER_BILINEAR,
+				.blend_mode = WLR_RENDER_BLEND_MODE_PREMULTIPLIED,
+			};
+			wlr_render_pass_add_texture(pass, &bopt);
+		}
+	}
 	if (server->bar_tl && server->bar_tl->mapped) {
 		struct wlr_surface *bs = view_surface(server->bar_tl);
 		if (bs) {
@@ -8508,22 +8690,37 @@ static void build_rounded_clip_r(pixman_region32_t *clip, int wx, int wy, int w,
 	if (r > MAX_CLIP_R) r = MAX_CLIP_R;
 	if (r > w / 2) r = w / 2;
 	if (r > h / 2) r = h / 2;
-	pixman_box32_t rects[2 * MAX_CLIP_R + 1];
-	int n = 0;
+	int insets[MAX_CLIP_R];
+	int eff_r = 0;
 	for (int dy = 0; dy < r; dy++) {
 		double cy = (double)r - ((double)dy + 0.5);
 		double max_r = (double)r;
 		double span = sqrt(fmax(0.0, max_r * max_r - cy * cy));
 		int inset = (int)ceil((double)r - span);
 		if (inset < 0) inset = 0;
-		int rw = w - 2 * inset;
-		if (rw > 0) {
-			rects[n++] = (pixman_box32_t){ wx + inset, wy + dy, wx + inset + rw, wy + dy + 1 };
-			rects[n++] = (pixman_box32_t){ wx + inset, wy + h - 1 - dy, wx + inset + rw, wy + h - dy };
+		insets[dy] = inset;
+		if (inset > 0) {
+			eff_r = dy + 1;
 		}
 	}
-	if (h > 2 * r) {
-		rects[n++] = (pixman_box32_t){ wx, wy + r, wx + w, wy + h - r };
+	pixman_box32_t rects[2 * MAX_CLIP_R + 1];
+	int n = 0;
+	int dy = 0;
+	while (dy < eff_r) {
+		int inset = insets[dy];
+		int y0 = dy;
+		while (dy < eff_r && insets[dy] == inset) {
+			dy++;
+		}
+		int y1 = dy;
+		int rw = w - 2 * inset;
+		if (rw > 0) {
+			rects[n++] = (pixman_box32_t){ wx + inset, wy + y0, wx + inset + rw, wy + y1 };
+			rects[n++] = (pixman_box32_t){ wx + inset, wy + h - y1, wx + inset + rw, wy + h - y0 };
+		}
+	}
+	if (h > 2 * eff_r) {
+		rects[n++] = (pixman_box32_t){ wx, wy + eff_r, wx + w, wy + h - eff_r };
 	}
 	pixman_region32_init_rects(clip, rects, n);
 }
@@ -8549,21 +8746,21 @@ static void render_desktop_tree(struct tiny_server *server, struct wlr_render_pa
 		if (!surf) {
 			continue;
 		}
-		int ws_dx = 0;
+		int ws_dy = 0;
 		if (allow_rounded && server->ws_anim_active) {
 			double inv = 1.0 - server->ws_anim_t;
 			double e = 1.0 - inv * inv * inv;
 			int dir = (server->ws_anim_to >= server->ws_anim_from) ? 1 : -1;
 			if (tl->workspace == server->ws_anim_from) {
-				ws_dx = (int)lround(-(double)dir * e * (double)ob->width);
+				ws_dy = (int)lround(-(double)dir * e * (double)ob->height);
 			} else if (tl->workspace == server->ws_anim_to) {
-				ws_dx = (int)lround((double)dir * (1.0 - e) * (double)ob->width);
+				ws_dy = (int)lround((double)dir * (1.0 - e) * (double)ob->height);
 			} else {
 				continue;
 			}
 		}
-		double dwx = (tl->anim_active ? tl->anim_pos_x : (double)tl->scene_tree->node.x) - (double)ob->x + (double)ws_dx;
-		double dwy = (tl->anim_active ? tl->anim_pos_y : (double)tl->scene_tree->node.y) - (double)ob->y;
+		double dwx = (tl->anim_active ? tl->anim_pos_x : (double)tl->scene_tree->node.x) - (double)ob->x;
+		double dwy = (tl->anim_active ? tl->anim_pos_y : (double)tl->scene_tree->node.y) - (double)ob->y + (double)ws_dy;
 		int cur_w = 0, cur_h = 0;
 		get_toplevel_size(tl, &cur_w, &cur_h);
 		int surf_w = 0, surf_h = 0;
@@ -8617,17 +8814,38 @@ static void render_desktop_tree(struct tiny_server *server, struct wlr_render_pa
 		bool is_win = (tl->role == TINY_ROLE_WINDOW && !tl->override_redirect && !tl->fullscreen);
 		bool do_round = allow_rounded && is_win && (w >= 2 * CORNER_R + 4 && h >= 2 * CORNER_R + 4);
 
-		pixman_region32_t win_clip;
+		pixman_region32_t *win_clip_ptr = NULL;
 		if (do_round) {
-			build_win_rounded_clip(&win_clip, wx, wy, w, h);
-			pixman_region32_intersect_rect(&win_clip, &win_clip, 0, 0, ob->width, ob->height);
+			if (!tl->cached_clip_valid ||
+					tl->cached_clip_wx != wx || tl->cached_clip_wy != wy ||
+					tl->cached_clip_w != w || tl->cached_clip_h != h ||
+					tl->cached_clip_obw != ob->width || tl->cached_clip_obh != ob->height) {
+				if (tl->cached_clip_valid) {
+					pixman_region32_fini(&tl->cached_clip);
+				}
+				build_win_rounded_clip(&tl->cached_clip, wx, wy, w, h);
+				pixman_region32_intersect_rect(&tl->cached_clip, &tl->cached_clip, 0, 0, ob->width, ob->height);
+				tl->cached_clip_wx = wx;
+				tl->cached_clip_wy = wy;
+				tl->cached_clip_w = w;
+				tl->cached_clip_h = h;
+				tl->cached_clip_obw = ob->width;
+				tl->cached_clip_obh = ob->height;
+				tl->cached_clip_valid = true;
+			}
+			win_clip_ptr = &tl->cached_clip;
 		}
 		if (is_win && server->blur_bg_tex && w > 0 && h > 0 && ob->width > 0 && ob->height > 0) {
-			const char *aid = (tl->type == TINY_VIEW_XDG && tl->xdg_toplevel)
-				? tl->xdg_toplevel->app_id
-				: (tl->xwayland_surface ? tl->xwayland_surface->class : NULL);
-			if (aid && (strstr(aid, "kitty") || strstr(aid, "Alacritty") ||
-					strstr(aid, "alacritty") || strstr(aid, "org.tinyniri.files"))) {
+			if (tl->blur_cached == 0) {
+				const char *aid = (tl->type == TINY_VIEW_XDG && tl->xdg_toplevel)
+					? tl->xdg_toplevel->app_id
+					: (tl->xwayland_surface ? tl->xwayland_surface->class : NULL);
+				if (aid && aid[0]) {
+					tl->blur_cached = (strstr(aid, "kitty") || strstr(aid, "Alacritty") ||
+						strstr(aid, "alacritty") || strstr(aid, "org.tinyniri.files")) ? 2 : 1;
+				}
+			}
+			if (tl->blur_cached == 2) {
 				double bw = (double)server->blur_bg_tex->width;
 				double bh = (double)server->blur_bg_tex->height;
 				double sx0 = fmax(0.0, fmin(bw - 1.0, ((double)wx / (double)ob->width) * bw));
@@ -8645,7 +8863,7 @@ static void render_desktop_tree(struct tiny_server *server, struct wlr_render_pa
 						.texture = server->wp_prev_blur_tex,
 						.src_box = { psx0, psy0, psw, psh },
 						.dst_box = { wx, wy, w, h },
-						.clip = do_round ? &win_clip : NULL,
+						.clip = win_clip_ptr,
 						.filter_mode = WLR_SCALE_FILTER_BILINEAR,
 						.blend_mode = WLR_RENDER_BLEND_MODE_NONE,
 					};
@@ -8657,7 +8875,7 @@ static void render_desktop_tree(struct tiny_server *server, struct wlr_render_pa
 						.src_box = { sx0, sy0, sw, sh },
 						.dst_box = { wx, wy, w, h },
 						.alpha = &wa,
-						.clip = do_round ? &win_clip : NULL,
+						.clip = win_clip_ptr,
 						.filter_mode = WLR_SCALE_FILTER_BILINEAR,
 						.blend_mode = WLR_RENDER_BLEND_MODE_PREMULTIPLIED,
 					};
@@ -8669,7 +8887,7 @@ static void render_desktop_tree(struct tiny_server *server, struct wlr_render_pa
 						.src_box = { sx0, sy0, sw, sh },
 						.dst_box = { wx, wy, w, h },
 						.alpha = fade_blur ? &win_alpha : NULL,
-						.clip = do_round ? &win_clip : NULL,
+						.clip = win_clip_ptr,
 						.filter_mode = WLR_SCALE_FILTER_BILINEAR,
 						.blend_mode = fade_blur ? WLR_RENDER_BLEND_MODE_PREMULTIPLIED : WLR_RENDER_BLEND_MODE_NONE,
 					};
@@ -8681,8 +8899,8 @@ static void render_desktop_tree(struct tiny_server *server, struct wlr_render_pa
 		struct ov_render_ctx ctx = {
 			.pass = pass,
 			.tl = tl,
-			.card_x = (double)ws_dx,
-			.card_y = 0.0,
+			.card_x = 0.0,
+			.card_y = (double)ws_dy,
 			.scale = 1.0,
 			.surf_scale_x = ssx,
 			.surf_scale_y = ssy,
@@ -8692,7 +8910,7 @@ static void render_desktop_tree(struct tiny_server *server, struct wlr_render_pa
 			.pos_y = dwy,
 			.out_x = ob->x,
 			.out_y = ob->y,
-			.clip = do_round ? &win_clip : NULL,
+			.clip = win_clip_ptr,
 			.now = now,
 		};
 		wlr_surface_for_each_surface(surf, ov_render_surface_iter, &ctx);
@@ -8756,9 +8974,7 @@ static void render_desktop_tree(struct tiny_server *server, struct wlr_render_pa
 				}
 			}
 		}
-		if (do_round) {
-			pixman_region32_fini(&win_clip);
-		}
+		/* cached_clip is retained on tl until geometry changes or destroy */
 
 		if (tl->type == TINY_VIEW_XDG && tl->xdg_toplevel) {
 			ctx.clip = NULL;
@@ -9430,14 +9646,58 @@ static void render_desktop_frame(struct tiny_output *output, const struct timesp
 		}
 		pixman_region32_fini(&scr_clip);
 	} else if (server->ov_bg_tex) {
-		struct wlr_render_texture_options wp = {
-			.texture = server->ov_bg_tex,
-			.dst_box = { 0, 0, wo->width, wo->height },
-			.filter_mode = (server->ov_bg_tex->width == (uint32_t)wo->width && server->ov_bg_tex->height == (uint32_t)wo->height)
-				? WLR_SCALE_FILTER_NEAREST : WLR_SCALE_FILTER_BILINEAR,
-			.blend_mode = WLR_RENDER_BLEND_MODE_NONE,
-		};
-		wlr_render_pass_add_texture(pass, &wp);
+		pixman_region32_t bg_clip;
+		bool use_bg_clip = (!server->ws_anim_active && !server->overview_active && !server->close_anim_active && !server->lock_active);
+		if (use_bg_clip) {
+			pixman_region32_init_rect(&bg_clip, 0, 0, wo->width, wo->height);
+			struct tiny_toplevel *otl;
+			wl_list_for_each(otl, &server->toplevels, link) {
+				if (!otl->mapped || otl->role != TINY_ROLE_WINDOW || otl->override_redirect ||
+						otl->workspace != server->current_workspace ||
+						otl->anim_active || otl->open_anim || !otl->scene_tree ||
+						!otl->scene_tree->node.enabled) {
+					continue;
+				}
+				struct wlr_surface *osurf = view_surface(otl);
+				if (!osurf || osurf->current.width <= 0 || osurf->current.height <= 0) {
+					continue;
+				}
+				pixman_box32_t fbox = { 0, 0, osurf->current.width, osurf->current.height };
+				if (pixman_region32_contains_rectangle(&osurf->opaque_region, &fbox) != PIXMAN_REGION_IN) {
+					continue;
+				}
+				if (otl->type == TINY_VIEW_XDG && otl->xdg_toplevel &&
+						(otl->xdg_toplevel->base->geometry.x != 0 ||
+						 otl->xdg_toplevel->base->geometry.y != 0)) {
+					continue;
+				}
+				int owx = otl->scene_tree->node.x - ob.x;
+				int owy = otl->scene_tree->node.y - ob.y;
+				int ow = osurf->current.width;
+				int oh = osurf->current.height;
+				int pad_y = otl->fullscreen ? 0 : CORNER_R;
+				if (ow > 0 && oh > 2 * pad_y) {
+					pixman_region32_t occ;
+					pixman_region32_init_rect(&occ, owx, owy + pad_y, ow, oh - 2 * pad_y);
+					pixman_region32_subtract(&bg_clip, &bg_clip, &occ);
+					pixman_region32_fini(&occ);
+				}
+			}
+		}
+		if (!use_bg_clip || pixman_region32_not_empty(&bg_clip)) {
+			struct wlr_render_texture_options wp = {
+				.texture = server->ov_bg_tex,
+				.dst_box = { 0, 0, wo->width, wo->height },
+				.clip = use_bg_clip ? &bg_clip : NULL,
+				.filter_mode = (server->ov_bg_tex->width == (uint32_t)wo->width && server->ov_bg_tex->height == (uint32_t)wo->height)
+					? WLR_SCALE_FILTER_NEAREST : WLR_SCALE_FILTER_BILINEAR,
+				.blend_mode = WLR_RENDER_BLEND_MODE_NONE,
+			};
+			wlr_render_pass_add_texture(pass, &wp);
+		}
+		if (use_bg_clip) {
+			pixman_region32_fini(&bg_clip);
+		}
 		if (server->wp_vid_seam_tex && server->wp_vid_seam_alpha > 0.005) {
 			double s = server->wp_vid_seam_alpha;
 			float sa = (float)(s * s * (3.0 - 2.0 * s));
@@ -9690,21 +9950,36 @@ static void render_desktop_frame(struct tiny_output *output, const struct timesp
 		double sy0 = fmax(0.0, fmin(tex_h - 1.0, ((double)by / (double)ob.height) * tex_h));
 		double sw = fmax(1.0, fmin(tex_w - sx0, ((double)bw_i / (double)ob.width) * tex_w));
 		double sh = fmax(1.0, fmin(tex_h - sy0, ((double)bh_i / (double)ob.height) * tex_h));
-		pixman_region32_t bclip;
-		build_rounded_clip_r(&bclip, bx, by, bw_i, bh_i, br);
-		pixman_region32_intersect_rect(&bclip, &bclip, 0, 0, ob.width, ob.height);
+		if (!server->isl_blur_clip_valid ||
+				server->isl_blur_cx != bx || server->isl_blur_cy != by ||
+				server->isl_blur_cw != bw_i || server->isl_blur_ch != bh_i ||
+				server->isl_blur_cr != br ||
+				server->isl_blur_cobw != ob.width || server->isl_blur_cobh != ob.height) {
+			if (server->isl_blur_clip_valid) {
+				pixman_region32_fini(&server->isl_blur_clip);
+			}
+			build_rounded_clip_r(&server->isl_blur_clip, bx, by, bw_i, bh_i, br);
+			pixman_region32_intersect_rect(&server->isl_blur_clip, &server->isl_blur_clip, 0, 0, ob.width, ob.height);
+			server->isl_blur_cx = bx;
+			server->isl_blur_cy = by;
+			server->isl_blur_cw = bw_i;
+			server->isl_blur_ch = bh_i;
+			server->isl_blur_cr = br;
+			server->isl_blur_cobw = ob.width;
+			server->isl_blur_cobh = ob.height;
+			server->isl_blur_clip_valid = true;
+		}
 		float ba = fmax(0.0f, fmin(1.0f, server->isl_blur_alpha));
 		struct wlr_render_texture_options bopt = {
 			.texture = server->blur_bg_tex,
 			.src_box = { sx0, sy0, sw, sh },
 			.dst_box = { bx, by, bw_i, bh_i },
 			.alpha = &ba,
-			.clip = &bclip,
+			.clip = &server->isl_blur_clip,
 			.filter_mode = WLR_SCALE_FILTER_BILINEAR,
 			.blend_mode = WLR_RENDER_BLEND_MODE_PREMULTIPLIED,
 		};
 		wlr_render_pass_add_texture(pass, &bopt);
-		pixman_region32_fini(&bclip);
 	}
 	if (server->dock_enabled && server->dock_blur_active && server->blur_bg_tex &&
 			server->dock_blur_w > 8 && server->dock_blur_h > 8 &&
@@ -9723,21 +9998,36 @@ static void render_desktop_frame(struct tiny_output *output, const struct timesp
 		double sy0 = fmax(0.0, fmin(tex_h - 1.0, ((double)dy / (double)ob.height) * tex_h));
 		double sw = fmax(1.0, fmin(tex_w - sx0, ((double)dw_i / (double)ob.width) * tex_w));
 		double sh = fmax(1.0, fmin(tex_h - sy0, ((double)dh_i / (double)ob.height) * tex_h));
-		pixman_region32_t dclip;
-		build_rounded_clip_r(&dclip, dx, dy, dw_i, dh_i, dr);
-		pixman_region32_intersect_rect(&dclip, &dclip, 0, 0, ob.width, ob.height);
+		if (!server->dock_blur_clip_valid ||
+				server->dock_blur_cx != dx || server->dock_blur_cy != dy ||
+				server->dock_blur_cw != dw_i || server->dock_blur_ch != dh_i ||
+				server->dock_blur_cr != dr ||
+				server->dock_blur_cobw != ob.width || server->dock_blur_cobh != ob.height) {
+			if (server->dock_blur_clip_valid) {
+				pixman_region32_fini(&server->dock_blur_clip);
+			}
+			build_rounded_clip_r(&server->dock_blur_clip, dx, dy, dw_i, dh_i, dr);
+			pixman_region32_intersect_rect(&server->dock_blur_clip, &server->dock_blur_clip, 0, 0, ob.width, ob.height);
+			server->dock_blur_cx = dx;
+			server->dock_blur_cy = dy;
+			server->dock_blur_cw = dw_i;
+			server->dock_blur_ch = dh_i;
+			server->dock_blur_cr = dr;
+			server->dock_blur_cobw = ob.width;
+			server->dock_blur_cobh = ob.height;
+			server->dock_blur_clip_valid = true;
+		}
 		float da = fmax(0.0f, fmin(1.0f, server->dock_blur_alpha));
 		struct wlr_render_texture_options dopt = {
 			.texture = server->blur_bg_tex,
 			.src_box = { sx0, sy0, sw, sh },
 			.dst_box = { dx, dy, dw_i, dh_i },
 			.alpha = &da,
-			.clip = &dclip,
+			.clip = &server->dock_blur_clip,
 			.filter_mode = WLR_SCALE_FILTER_BILINEAR,
 			.blend_mode = WLR_RENDER_BLEND_MODE_PREMULTIPLIED,
 		};
 		wlr_render_pass_add_texture(pass, &dopt);
-		pixman_region32_fini(&dclip);
 	}
 	render_desktop_tree(server, pass, server->panel_tree, &ob, now, false);
 	render_input_popups(server, pass, &ob, now);
@@ -10124,9 +10414,9 @@ static void output_frame(struct wl_listener *listener, void *data) {
 	double prev_t = server->overview_t;
 	double tgt_t = server->overview_active ? 1.0 : 0.0;
 	if (server->overview_t < tgt_t) {
-		server->overview_t = fmin(tgt_t, server->overview_t + dt / 0.13);
+		server->overview_t = fmin(tgt_t, server->overview_t + dt / 0.15);
 	} else if (server->overview_t > tgt_t) {
-		server->overview_t = fmax(tgt_t, server->overview_t - dt / 0.13);
+		server->overview_t = fmax(tgt_t, server->overview_t - dt / 0.22);
 	}
 
 	bool ov_edge_scrolling = false;
@@ -10178,10 +10468,20 @@ static void output_frame(struct wl_listener *listener, void *data) {
 	}
 
 	double tgt_scroll = (double)(server->current_workspace - 1);
-	if (!ov_edge_scrolling) {
+	if (!server->overview_active && server->ov_exit_scroll_active) {
+		if (server->overview_t <= 0.001) {
+			server->overview_scroll_y = tgt_scroll;
+			server->overview_scroll_vel = 0.0;
+			server->ov_exit_scroll_active = false;
+		} else {
+			double ease = overview_ease_val(server);
+			server->overview_scroll_y = tgt_scroll + (server->ov_exit_from_scroll_y - tgt_scroll) * ease;
+			server->overview_scroll_vel = 0.0;
+		}
+	} else if (!ov_edge_scrolling) {
 		double disp = server->overview_scroll_y - tgt_scroll;
 		if (fabs(disp) > 0.0005 || fabs(server->overview_scroll_vel) > 0.002) {
-			double omega = 17.5;
+			double omega = 26.0;
 			double exp_f = exp(-omega * dt);
 			double b = server->overview_scroll_vel + omega * disp;
 			double new_disp = (disp + b * dt) * exp_f;
@@ -10309,6 +10609,14 @@ static void ipc_handle_line(struct tiny_server *server, const char *line) {
 		restore_window_focus(server);
 		return;
 	}
+	if (strcmp(line, "FOCUS_ISLAND") == 0) {
+		if (server->launcher_tl && server->launcher_tl->mapped) {
+			focus_toplevel(server->launcher_tl);
+		} else {
+			server->focus_island_pending = true;
+		}
+		return;
+	}
 	if (strncmp(line, "DOCK_ENABLED ", 13) == 0) {
 		bool en = (atoi(line + 13) != 0);
 		if (server->dock_enabled != en) {
@@ -10333,6 +10641,17 @@ static void ipc_handle_line(struct tiny_server *server, const char *line) {
 		if (ins > 120) ins = 120;
 		if (server->dock_inset != ins) {
 			server->dock_inset = ins;
+			relayout_tiled(server, false);
+			schedule_all_outputs(server);
+		}
+		return;
+	}
+	if (strncmp(line, "BAR_INSET ", 10) == 0) {
+		int ins = atoi(line + 10);
+		if (ins < 0) ins = 0;
+		if (ins > 120) ins = 120;
+		if (server->bar_inset != ins) {
+			server->bar_inset = ins;
 			relayout_tiled(server, false);
 			schedule_all_outputs(server);
 		}

@@ -7,6 +7,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <fontconfig/fontconfig.h>
 #include <gio/gio.h>
 #include <gio/gdesktopappinfo.h>
 #include <gio/gunixinputstream.h>
@@ -32,6 +33,10 @@
 #include <unistd.h>
 
 #define MAX_WORKSPACES 9
+
+/* Debug-only counters for KASUMI_DEBUG_PERF (see on_island_tick). */
+guint64 sh70_dbg_child_snaps;
+guint64 sh70_dbg_cache_hits;
 #define PILL_H 28
 #define WS_PILL_H 28.0
 #define WS_PAD_X 3.5
@@ -63,6 +68,10 @@ enum island_page {
 	ISLAND_WALLPAPER,
 	ISLAND_WINDOWS,
 	ISLAND_SINGLE_HUB,
+	ISLAND_NOTIFY,
+	ISLAND_DEVICE,
+	ISLAND_CALL,
+	ISLAND_PILL_PREVIEW,
 };
 
 enum anim_phase {
@@ -104,7 +113,6 @@ enum icon_color_role {
 	ICON_VOL_BAR,
 	ICON_VOL_MUTE,
 	ICON_MOON,
-	ICON_DOCK_DRAWER,
 	ICON_SUN,
 	ICON_BAR_FG,
 	ICON_DARK_CHIP,
@@ -131,58 +139,9 @@ struct bar_app {
 	int bar_glass_radius;
 	double bar_glass_alpha;
 	double bar_glass_blur;
-	GtkWidget *bar_glass_r_lbl;
-	GtkWidget *bar_glass_a_lbl;
-	GtkWidget *bar_glass_b_lbl;
-	GtkWidget *bar_glass_row;
-	GtkWidget *bar_glass_r_row;
-	GtkWidget *bar_glass_a_row;
-	GtkWidget *bar_glass_b_row;
-	/* Bottom Google-style / macOS Liquid Glass Dock */
-	bool dock_enabled;
-	int dock_style; /* 0 = default full-width, 1 = macOS liquid glass */
-	int bar_style;  /* 0 = default, 1 = single dynamic island, 2 = segmented pills */
-	int dock_glass_radius;
-	double dock_glass_alpha;
-	double dock_glass_blur;
-	GtkWidget *dock_glass_r_lbl;
-	GtkWidget *dock_glass_a_lbl;
-	GtkWidget *dock_glass_b_lbl;
+	int bar_style;  /* 1 = single dynamic island */
 	GtkWidget *home_back_btn;
-	GtkWidget *dock_win;
-	GtkWidget *dock_fixed;
-	GtkWidget *dock_shell;
-	GtkWidget *dock_bar;
-	GtkWidget *dock_drawer_btn;
-	GtkWidget *dock_pins_box;
-	GtkWidget *dock_drawer_card;
-	GtkWidget *dock_drawer_entry;
-	GtkWidget *dock_drawer_flow;
-	GtkWidget *dock_drawer_scroll;
-	GtkWidget *dock_tip_card;
-	GtkWidget *dock_tip_lbl;
-	GtkWidget *dock_ctx_pop;
-	GtkWidget *dock_pin_cnt_lbl;
 	GtkWidget *disp_cur_lbl;
-	bool dock_drawer_open;
-	bool dock_drag_over;
-	double dd_x, dd_y, dd_w, dd_h, dd_r, dd_alpha;
-	double dd_vx, dd_vy, dd_vw, dd_vh;
-	double dd_tx, dd_ty, dd_tw, dd_th, dd_tr;
-	double dd_cw, dd_ch;
-	double dd_genie_p;
-	double dd_anchor_x, dd_anchor_y, dd_anchor_w;
-	gint64 dock_drw_last_us;
-	guint dock_drw_tick_id;
-	GtkWidget *dock_drw_fade;
-	GtkWidget *dock_drop_bar;
-	int dock_drop_idx;
-	GtkDragSource *active_dock_drag_src;
-	int dock_bar_x, dock_bar_y, dock_bar_w, dock_bar_h;
-	int dock_drw_x, dock_drw_y, dock_drw_w, dock_drw_h;
-	GPtrArray *dock_pins;
-	char *dock_ctx_app_id;
-	char *dock_ctx_win_id;
 	GtkWidget *vec_icons[64];
 	int num_vec_icons;
 
@@ -232,6 +191,9 @@ struct bar_app {
 	double isl_cw, isl_ch;
 	double isl_vx, isl_vy, isl_vw, isl_vh;
 	double isl_anchor_cx;
+	gint64 isl_anim_t0_us;
+	double isl_anim_t, isl_anim_e;
+	double isl_fx, isl_fy, isl_fw, isl_fh, isl_fr;
 	gint64 isl_last_us;
 	guint isl_tick_id;
 
@@ -257,8 +219,14 @@ struct bar_app {
 	GtkWidget *conn_seg_wifi;
 	GtkWidget *conn_seg_bt;
 	GtkWidget *conn_sub_stack;
-	GtkWidget *net_status_lbl;
-	GtkWidget *net_detail_lbl;
+	GtkWidget *net_eth_section;
+	GtkWidget *net_eth_detail;
+	GtkWidget *net_wifi_count_lbl;
+	GtkWidget *net_wifi_pw_msg;
+	GtkWidget *net_wifi_pw_scrim;
+	GtkWidget *net_wifi_scan_btn;
+	bool net_wifi_available;
+	bool net_wifi_radio_on;
 	GtkWidget *net_wifi_detail_lbl;
 	GtkWidget *net_wifi_sw;
 	GtkWidget *net_wifi_list;
@@ -298,15 +266,20 @@ struct bar_app {
 	GtkWidget *media_cover_isl;
 	GtkWidget *media_disc_isl;
 	GdkTexture *media_art_tex;
-	char media_art_url[512];
+	cairo_surface_t *media_art_surf;
+	int media_art_surf_w;
+	int media_art_surf_h;
+	char media_art_url[1024];
+	char media_art_fallback_url[1024];
+	char media_art_download_url[1024];
+	guint media_art_gen;
+	guint media_art_download_gen;
 	char media_artist_str[128];
+	char media_shuffle[16];
+	char media_loop[16];
+	bool media_seek_drag;
 
 	/* Control Center Home & Telemetry History */
-	GtkWidget *home_user_lbl;
-	GtkWidget *home_uptime_lbl;
-	GtkWidget *home_cpu_lbl;
-	GtkWidget *home_ram_lbl;
-	GtkWidget *home_chart_area;
 	double cpu_hist[36];
 	double ram_hist[36];
 	int hist_count;
@@ -450,8 +423,8 @@ struct bar_app {
 	gint64 ws_last_tick_us;
 	guint ws_tick_id;
 
-	bool bt_connected;
 	bool media_playing;
+	bool media_available;
 	bool clock_detailed;
 	bool async_busy;
 	bool detail_busy;
@@ -466,7 +439,7 @@ struct bar_app {
 	bool collecting_wins;
 	GPtrArray *pending_wins;
 	char *last_wins_sig;
-	/* --- V2 Upgrades: Bar/Dock styles, Single Island Hub, Radial Net/BT, Usage, Widgets --- */
+	/* --- Dynamic Island Shell --- */
 	GtkWidget *bar_left_box;
 	GtkWidget *bar_center_box;
 	GtkWidget *bar_right_box;
@@ -478,48 +451,152 @@ struct bar_app {
 	double notch_glow_alpha;
 	double notch_glow_phase;
 	guint notch_glow_tick;
-	GtkWidget *s2_media_pill;
-	GtkWidget *s2_media_cover;
-	GtkWidget *s2_media_lbl;
-	GtkWidget *s2_media_sub_lbl;
-	GtkWidget *s2_media_play_btn;
-	GtkWidget *s2_center_btn;
-	GtkWidget *s2_time_lbl;
-	GtkWidget *s2_date_lbl;
-	GtkWidget *s2_weather_lbl;
-	GtkWidget *s2_bt_btn;
-	GtkWidget *s2_bt_img;
-	GtkWidget *s2_bt_lbl;
-	GtkWidget *s2_widgets_btn;
-	GtkWidget *s2_win_btn;
-	GtkWidget *s2_left_group;
-	GtkWidget *s2_right_group;
-	GtkWidget *s2_status_group;
-	GtkWidget *s2_pwr_btn;
-	GtkWidget *dock_style_btns[2];
-	GtkWidget *bar_style_btns[3];
 
 	/* Single Dynamic Island Hub */
 	GtkWidget *hub_stack;
-	GtkWidget *hub_tab_btns[4];
+	GtkWidget *hub_tab_btns[5];
 	GtkWidget *hub_global_tabs;
-	GtkWidget *hub_g_tab_btns[4];
+	GtkWidget *hub_g_tab_btns[5];
 	GtkWidget *hub_g_conn_btn;
 	GtkWidget *hub_g_vol_btn;
 	GtkWidget *hub_g_win_btn;
 	GtkWidget *hub_g_wp_btn;
 	GtkWidget *hub_g_set_btn;
+	GtkWidget *hub_g_pin_btn;
 	GtkWidget *hub_g_pwr_btn;
 	GtkWidget *hub_inner_tabs_row;
 	int hub_active_tab;
+	int hub_prev_tab;
 	GtkWidget *hub_dash_area;
 	GtkWidget *hub_media_area;
+	GtkWidget *hub_media_ctrls;
+	GtkWidget *hub_mixer_btn;
+	GtkWidget *hub_queue_btn;
+	GtkWidget *hub_lyrics_btn;
+	GtkWidget *hub_chips;
+	GtkWidget *hub_clock_chip;
+	GtkWidget *hub_time_chip;
+	GtkWidget *hub_pin_chip;
+	GtkWidget *hub_back_chip;
+	GtkWidget *hub_shuffle_btn;
+	GtkWidget *hub_loop_btn;
+	GtkWidget *hub_play_btn;
+	GtkWidget *hub_time_area;
 	GtkWidget *hub_perf_area;
 	GtkWidget *hub_weather_area;
+	/* Notification surface (org.freedesktop.Notifications) */
+	GPtrArray *notifications;
+	guint32 next_notif_id;
+	guint32 shown_notif_id;
+	GDBusConnection *notif_conn;
+	guint notif_reg_id;
+	guint notif_bus_id;
+	bool notif_server_ready;
+	bool notif_name_owned;
+	bool notif_current_has_reply;
+	bool notif_prev_opened_by_hover;
+	enum island_page notif_prev_page;
+	GtkWidget *notify_page;
+	GtkWidget *notify_icon;
+	GtkWidget *notify_app_lbl;
+	GtkWidget *notify_sum_lbl;
+	GtkWidget *notify_body_lbl;
+	GtkWidget *notify_time_lbl;
+	GtkWidget *notify_actions_box;
+	GtkWidget *notify_reply_box;
+	GtkWidget *notify_reply_entry;
+	GtkWidget *notify_reply_send;
+	/* Privacy device events (microphone / camera on/off cards) */
+	GPtrArray *device_events;
+	bool device_event_active;
+	int device_event_type;
+	bool device_event_on;
+	gint64 device_event_until_us;
+	enum island_page device_prev_page;
+	bool device_prev_opened_by_hover;
+	GtkWidget *device_page;
+	/* Incoming calls */
+	bool call_ringing;
+	bool call_answering;
+	bool call_active;
+	bool call_dismissed;
+	guint32 call_notif_id;
+	char call_app[96];
+	char call_title[200];
+	char call_accept_id[160];
+	char call_decline_id[160];
+	gint64 call_start_us;
+	gint64 call_ring_deadline;
+	gint64 call_connect_deadline;
+	enum island_page call_prev_page;
+	bool call_prev_opened_by_hover;
+	double call_phase;
+	gint64 call_last_us;
+	guint call_tick_id;
+	GtkWidget *call_page;
+	/* Dynamic Island v69 overhaul state */
+	GtkWidget *notch_pill_area;
+	GtkWidget *pill_preview_area;
+	bool island_page_clip;
+	bool island_pinned;
+	bool island_minimal_mode;
+	double pill_cur_w;
+	double pill_cur_h;
+	double pill_vel_w;
+	double pill_vel_h;
+	double pill_hover_t;
+	double pill_min_clock_a;
+	int bar_cur_h;
+	GtkWidget *hub_wp_chip;
+	/* Dynamic Island interaction (reference: hoverToOpen / compactMediaControls) */
+	bool island_hover_open;
+	bool island_compact_controls;
+	bool island_hovering;
+	bool island_opened_by_hover;
+	guint island_leave_timeout;
+	bool island_fs_hidden;
+	double notch_pointer_x;
+	double notch_pointer_y;
+	bool notch_pointer_inside;
+	/* Collapsed pill indicators */
+	int battery_pct;
+	bool battery_charging;
+	bool mic_active;
+	bool camera_active;
+	bool privacy_busy;
+	char di_clk_prev[16];
+	char di_clk_curr[16];
+	double di_clk_roll[6];
+	double di_shimmer_phase;
+	double di_meter_val[3];
+	double di_meter_tgt[3];
+	int cur_brt_pct;
+	int cur_mic_pct;
+	bool cur_mic_muted;
+	int di_meter_drag_idx;
+	gint64 di_meter_last_cmd_us;
+	double di_meter_rx;
+	double di_meter_ry;
+	double di_meter_rw;
+	double di_meter_rh;
+	int di_time_mode;
+	bool di_timer_running;
+	double di_timer_total_sec;
+	double di_timer_rem_sec;
+	bool di_timer_alert;
+	bool di_sw_running;
+	double di_sw_elapsed_sec;
+	bool di_focus_running;
+	double di_focus_total_sec;
+	double di_focus_rem_sec;
+	bool di_alarm_enabled;
+	int di_alarm_hour;
+	int di_alarm_min;
+	int di_alarm_last_fired_min;
+	double di_alert_pulse;
+	gint64 di_last_time_tick_us;
 	GtkWidget *hub_source_lbl;
 	guint hub_anim_tick;
-	guint conn_wifi_tick_id;
-	guint conn_bt_tick_id;
 	double hub_wave_phase;
 	struct {
 		double angle;
@@ -531,12 +608,38 @@ struct bar_app {
 		bool dragging;
 		guint inertia_tick_id;
 		gint64 last_tick_us;
-	} clk_orbit, wifi_orbit, bt_orbit;
+	} clk_orbit;
 	double media_pos_sec;
 	double media_len_sec;
 	char media_player_name[64];
 	gint64 media_act_grace_us;
 	char media_album_str[128];
+	/* Per-app volume mixer and play queue */
+	GPtrArray *app_streams;
+	bool mixer_busy;
+	int media_panel_mode; /* 0 media, 1 mixer, 2 queue */
+	int mixer_drag_row;
+	gint64 mixer_last_cmd_us;
+	GPtrArray *queue_tracks;
+	bool queue_supported;
+	bool queue_loaded;
+	bool queue_busy;
+	gint64 queue_last_poll_us;
+	/* Synced lyrics (LRCLIB, cached under ~/.cache/kasumi/lyrics) */
+	struct lyric_line *lyric_lines;
+	int lyric_count;
+	bool lyric_synced;
+	bool lyric_loading;
+	bool lyric_available;
+	bool show_lyrics;
+	bool media_lyrics_enabled;
+	bool lyric_curl_busy;
+	bool lyric_retry_pending;
+	char lyric_key[512];
+	char lyric_fetch_key[512];
+	char lyric_cache_path[512];
+	GSubprocess *lyric_proc;
+	guint lyric_timeout_id;
 
 	/* Extended Telemetry */
 	char cpu_model[96];
@@ -572,23 +675,11 @@ struct bar_app {
 	int weather_hourly_t[8];
 	char weather_hourly_lbl[8][12];
 
-	/* Radial Connect Hub (WiFi + BT) */
-	bool conn_wifi_list_mode;
-	bool conn_bt_list_mode;
-	GtkWidget *conn_wifi_mode_stack;
-	GtkWidget *conn_bt_mode_stack;
-	GtkWidget *conn_wifi_hub_area;
-	GtkWidget *conn_bt_hub_area;
-	GtkWidget *conn_pwr_btn;
+	/* Wi-Fi / Bluetooth status */
 	char wifi_ssid_cur[128];
-	char wifi_band[48];
 	char wifi_ip[48];
-	char wifi_sec[48];
-	int wifi_sig;
 	char bt_dev_cur[128];
 	char bt_mac[48];
-	char bt_bat_str[32];
-	char bt_profile[48];
 
 	/* App Usage / System Process Hub */
 	struct usage_rec {
@@ -605,6 +696,19 @@ struct bar_app {
 	GtkWidget *usage_list_box;
 	GtkWidget *usage_today_lbl;
 	GtkWidget *usage_avg_lbl;
+
+	/* Reference-style Settings surface */
+	GtkWidget *home_stack;
+	GtkWidget *home_nav;
+	GtkWidget *home_about_card;
+	GtkWidget *about_v100_badge;
+	double about_v100_sweep;
+	guint about_v100_tick;
+	gint64 about_v100_start_us;
+	GtkWidget *home_title_lbl;
+	GtkWidget *home_sub_lbl;
+	GtkWidget *home_compact_sw_a;
+	GtkWidget *home_compact_sw_b;
 
 	/* Upgraded Visual Display Settings */
 	GtkWidget *disp_preview_area;
@@ -668,15 +772,7 @@ static const char *SVG_PAUSE =
 	"<rect fill='#000' x='6' y='5' width='4.2' height='14' rx='1.5'/>"
 	"<rect fill='#000' x='13.8' y='5' width='4.2' height='14' rx='1.5'/></svg>";
 
-static const char *SVG_PREV __attribute__((unused)) =
-	"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>"
-	"<rect fill='#000' x='5.5' y='6' width='2.4' height='12' rx='1.2'/>"
-	"<path fill='#000' d='M18.5 6.5v11L9.5 12l9-5.5z'/></svg>";
 
-static const char *SVG_NEXT __attribute__((unused)) =
-	"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>"
-	"<rect fill='#000' x='16.1' y='6' width='2.4' height='12' rx='1.2'/>"
-	"<path fill='#000' d='M5.5 6.5v11l9-5.5-9-5.5z'/></svg>";
 
 static const char *SVG_HEADPHONES =
 	"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' "
@@ -765,15 +861,6 @@ static const char *SVG_WP_BOLD =
 	"<path d='M3.4 8.2 V17.8 A2.4 2.4 0 0 0 5.8 20.2 H15.8'/>"
 	"</svg>";
 
-static const char *SVG_DOCK_DRAWER =
-	"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>"
-	"<rect x='3.0' y='3.0' width='6.8' height='6.8' rx='2.4' fill='#000'/>"
-	"<rect x='14.2' y='3.0' width='6.8' height='6.8' rx='2.4' fill='#000'/>"
-	"<rect x='3.0' y='14.2' width='6.8' height='6.8' rx='2.4' fill='#000'/>"
-	"<circle cx='16.7' cy='16.7' r='2.9' fill='none' stroke='#000' stroke-width='2.1'/>"
-	"<path d='M18.9 18.9L21.4 21.4' fill='none' stroke='#000' stroke-width='2.1' stroke-linecap='round'/>"
-	"</svg>";
-
 static const char *SVG_APPS =
 	"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>"
 	"<rect fill='#000' x='4' y='4' width='6.5' height='6.5' rx='2'/>"
@@ -809,17 +896,7 @@ static const char *SVG_MIC =
 	"<rect x='9' y='3' width='6' height='11' rx='3'/>"
 	"<path d='M5 11a7 7 0 0 0 14 0'/><line x1='12' y1='18' x2='12' y2='21'/></svg>";
 
-static const char *SVG_CAL __attribute__((unused)) =
-	"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' "
-	"stroke='#000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'>"
-	"<rect x='3' y='5' width='18' height='16' rx='2.5'/>"
-	"<line x1='3' y1='10' x2='21' y2='10'/>"
-	"<line x1='8' y1='3' x2='8' y2='6'/><line x1='16' y1='3' x2='16' y2='6'/></svg>";
 
-static const char *SVG_MUSIC __attribute__((unused)) =
-	"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' "
-	"stroke='#000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'>"
-	"<path d='M9 18V6l11-2v12'/><circle cx='6' cy='18' r='3'/><circle cx='17' cy='16' r='3'/></svg>";
 
 static const char *SVG_MOON =
 	"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>"
@@ -975,6 +1052,7 @@ struct desk_widget {
 };
 
 static void append_v2_theme_css(GString *css, const struct bar_app *app, const struct m3_palette *m);
+static void append_ref_card_css(GString *css, const struct bar_app *app, const struct m3_palette *m);
 static void poll_ext_telemetry(struct bar_app *app);
 static void fetch_weather_async(struct bar_app *app, bool force);
 static void usage_load(struct bar_app *app);
@@ -986,37 +1064,57 @@ static void on_disp_hz_scale_changed(GtkRange *range, gpointer data);
 static void on_disp_preview_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
 static void on_usage_chart_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
 static void on_win_tab_clicked(GtkButton *btn, gpointer data);
-static void on_radial_wifi_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
-static void on_radial_bt_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
-static gboolean on_conn_float_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer data);
-static void on_conn_toggle_wifi_list(GtkButton *btn, gpointer data);
-static void on_conn_toggle_bt_list(GtkButton *btn, gpointer data);
-static void on_conn_pwr_clicked(GtkButton *btn, gpointer data);
 static void on_style2_clock_draw(cairo_t *cr, int w, int h, struct bar_app *app);
 static void on_clock_orbit_drag_begin(GtkGestureDrag *g, double x, double y, gpointer data);
 static void on_clock_orbit_drag_update(GtkGestureDrag *g, double ox, double oy, gpointer data);
 static void on_clock_orbit_drag_end(GtkGestureDrag *g, double ox, double oy, gpointer data);
 static gboolean on_clock_orbit_scroll(GtkEventControllerScroll *ctrl, double dx, double dy, gpointer data);
-static void on_wifi_orbit_drag_begin(GtkGestureDrag *g, double x, double y, gpointer data);
-static void on_wifi_orbit_drag_update(GtkGestureDrag *g, double ox, double oy, gpointer data);
-static void on_wifi_orbit_drag_end(GtkGestureDrag *g, double ox, double oy, gpointer data);
-static gboolean on_wifi_orbit_scroll(GtkEventControllerScroll *ctrl, double dx, double dy, gpointer data);
-static void on_bt_orbit_drag_begin(GtkGestureDrag *g, double x, double y, gpointer data);
-static void on_bt_orbit_drag_update(GtkGestureDrag *g, double ox, double oy, gpointer data);
-static void on_bt_orbit_drag_end(GtkGestureDrag *g, double ox, double oy, gpointer data);
-static gboolean on_bt_orbit_scroll(GtkEventControllerScroll *ctrl, double dx, double dy, gpointer data);
-static void on_dock_style_btn_clicked(GtkButton *btn, gpointer data);
-static void on_dock_glass_radius_changed(GtkRange *range, gpointer data);
-static void on_dock_glass_alpha_changed(GtkRange *range, gpointer data);
-static void on_dock_glass_blur_changed(GtkRange *range, gpointer data);
 static void on_home_back_clicked(GtkButton *btn, gpointer data);
-static void on_bar_style_btn_clicked(GtkButton *btn, gpointer data);
 static void on_notch_clicked(GtkButton *btn, gpointer data);
+static void on_hub_wallpaper_clicked(GtkButton *btn, gpointer data);
+static void on_media_prev_clicked(GtkButton *btn, gpointer user_data);
+static void on_media_playpause_clicked(GtkButton *btn, gpointer user_data);
+static void on_media_next_clicked(GtkButton *btn, gpointer user_data);
+static bool di_pill_compact_mode(const struct bar_app *app);
+static int di_pill_preview_width(const struct bar_app *app);
+static int di_pill_target_width(const struct bar_app *app);
+static int di_pill_target_height(const struct bar_app *app);
+static GtkWidget *build_pill_preview_page(struct bar_app *app);
+static bool di_pill_is_minimal_compact(const struct bar_app *app);
+static void sync_bar_win_height(struct bar_app *app, int target_h);
+static void sync_bar_input_region(struct bar_app *app);
+static double di_pill_indicator_width(const struct bar_app *app);
+static void ref_chip_set_active(GtkWidget *w, bool on);
+static void poll_privacy_activity(struct bar_app *app);
+static void notifications_dismiss_current(struct bar_app *app);
+static void island_schedule_leave(struct bar_app *app);
+static void device_event_push(struct bar_app *app, int type, bool on);
+static void device_events_cancel(struct bar_app *app);
+static void device_event_dismiss_current(struct bar_app *app);
+static void on_device_card_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h,
+		gpointer data);
+static void hub_media_panel_sync(struct bar_app *app);
+static void hub_apply_view(struct bar_app *app, int idx);
+struct kasumi_notif;
+static void on_call_card_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h,
+		gpointer data);
+static bool call_is_ongoing(struct bar_app *app);
+static bool call_card_visible(struct bar_app *app);
+static bool call_try_start_from_notification(struct bar_app *app, struct kasumi_notif *n);
+static void call_update_pipewire(struct bar_app *app, const char *app_name);
+static void call_tick(struct bar_app *app);
+static void call_dismiss_card(struct bar_app *app);
+static void media_modes_sync_buttons(struct bar_app *app);
+static void on_shuffle_clicked(GtkButton *btn, gpointer data);
+static void on_loop_clicked(GtkButton *btn, gpointer data);
 static void on_open_widget_editor_clicked(GtkButton *btn, gpointer data);
 static void apply_bar_style(struct bar_app *app);
-static void sync_style_selector_ui(struct bar_app *app);
-static void sync_bar_glass_controls_sensitive(struct bar_app *app);
 static GtkWidget *build_single_hub_page(struct bar_app *app);
+static GtkWidget *ref_icon_tile(const char *glyph, const char *tile_css, int size);
+static GtkWidget *conn_make_empty(const char *icon, const char *title, const char *detail);
+static GtkWidget *conn_make_badge(const char *text);
+static void update_network_fallback(struct bar_app *app);
+static cairo_surface_t *media_art_surface_get(struct bar_app *app);
 static void build_widget_window(struct bar_app *app, GtkApplication *gtk_app);
 static void widget_update_input_region(struct bar_app *app);
 static void set_widget_edit_mode(struct bar_app *app, bool edit);
@@ -1030,7 +1128,7 @@ static void apply_m3_theme_css_pal(struct bar_app *app, const struct m3_palette 
 	static char bar_bg_buf[96];
 	const char *bar_bg_color = "transparent";
 	int bar_bg_r = 0;
-	if (app->bar_glass && app->bar_style == 0) {
+	if (false) {
 		bar_bg_r = (app->bar_glass_radius >= 0 && app->bar_glass_radius <= 24)
 			? app->bar_glass_radius : 12;
 		double a = clamp_d((app->bar_glass_alpha > 0.01) ? app->bar_glass_alpha : 0.56, 0.10, 0.92);
@@ -1060,7 +1158,7 @@ static void apply_m3_theme_css_pal(struct bar_app *app, const struct m3_palette 
 	g_string_append_printf(css,
 		"button { min-height: 0; min-width: 0; margin: 0; padding: 0; border: none; outline: none; background-image: none; background-color: transparent; box-shadow: none; }\n"
 		"window.sb-window, window.di-overlay-win { background-color: transparent; background-image: none; border: none; border-width: 0; border-style: none; box-shadow: none; outline: none; }\n"
-		".sb-root { margin: %s; padding: 0 6px; background-image: none; background-color: %s; border: none; border-width: 0; border-style: none; border-image: none; box-shadow: none; outline: none; border-radius: %dpx; font-family: 'JetBrainsMono Nerd Font', 'Source Han Sans CN', 'Adwaita Sans', monospace; font-size: 13.5px; color: %s; transition: background-color 240ms ease, color 340ms ease; }\n"
+		".sb-root { margin: %s; padding: 0 6px; background-image: none; background-color: %s; border: none; border-width: 0; border-style: none; border-image: none; box-shadow: none; outline: none; border-radius: %dpx; font-family: 'Bricolage Grotesque', 'JetBrainsMono Nerd Font', 'Source Han Sans CN', 'Adwaita Sans', sans-serif; font-size: 13.5px; color: %s; transition: background-color 240ms ease, color 340ms ease; }\n"
 		/* Top bar items: macOS/iPadOS clean borderless style (no pills) */
 		"button.sb-pill {"
 		"  min-height: %dpx; min-width: 0; padding: 0 10px;"
@@ -1083,7 +1181,7 @@ static void apply_m3_theme_css_pal(struct bar_app *app, const struct m3_palette 
 		"button.sb-clock label { color: %s; text-shadow: %s; transition: color 340ms ease; }\n"
 		".sb-num { font-weight: 700; font-size: 13.5px; color: %s; text-shadow: %s; transition: color 340ms ease; }\n"
 		/* Material You Islands & Win11 Menu: borderless tonal containers */
-		".di-card-shell { background: transparent; font-family: 'Source Han Sans CN', 'Adwaita Sans', sans-serif; color: %s; transition: color 340ms ease; }\n"
+		".di-card-shell { background: transparent; font-family: 'Bricolage Grotesque', 'Source Han Sans CN', 'Adwaita Sans', sans-serif; color: %s; transition: color 340ms ease; }\n"
 		".di-page { padding: 14px 16px; }\n"
 		".di-title { font-size: 14.5px; font-weight: 700; color: %s; transition: color 340ms ease; }\n"
 		".di-subtitle { font-size: 11.5px; color: %s; transition: color 340ms ease; }\n"
@@ -1134,10 +1232,10 @@ static void apply_m3_theme_css_pal(struct bar_app *app, const struct m3_palette 
 		".pwr-badge { background-color: %s; color: %s; border-radius: 5px; padding: 1px 5px; font-size: 10px; font-weight: 700; }\n"
 		".pwr-ico { font-size: 20px; }\n"
 		".pwr-lbl { font-size: 12px; font-weight: 600; }\n"
-		".hk-card { background-color: rgba(20, 23, 29, 0.88); border: 2px solid #7dc4e4; border-radius: 10px; padding: 14px 22px; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45); }\n"
-		".hk-title { font-size: 14px; font-weight: 700; color: #f0f4fa; margin-bottom: 6px; }\n"
-		".hk-key { font-family: 'JetBrainsMono Nerd Font', 'JetBrains Mono', monospace; font-size: 12.5px; color: #e2e8f0; min-width: 195px; }\n"
-		".hk-desc { font-size: 12.5px; color: #dce3ed; }\n"
+		".hk-card { background-color: rgba(17, 17, 17, 0.94); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 14px; padding: 14px 22px; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45); }\n"
+		".hk-title { font-size: 14px; font-weight: 700; color: #f2f2f2; margin-bottom: 6px; }\n"
+		".hk-key { font-family: 'JetBrainsMono Nerd Font', 'JetBrains Mono', monospace; font-size: 12.5px; color: #e6e6e6; min-width: 195px; }\n"
+		".hk-desc { font-size: 12.5px; color: #d8d8d8; }\n"
 		"flowboxchild:selected { background-color: transparent; }\n"
 		".app-tile:hover { background-color: %s; transform: scale(1.04); }\n"
 		".app-tile:selected { background-color: %s; }\n"
@@ -1165,7 +1263,7 @@ static void apply_m3_theme_css_pal(struct bar_app *app, const struct m3_palette 
 		"spinbutton.di-spin text { background-image: none; background-color: transparent; border: none; box-shadow: none; outline: none; color: %s; font-family: 'JetBrainsMono Nerd Font', monospace; font-size: 12.5px; font-weight: 700; min-width: 40px; transition: color 340ms ease; }\n"
 		"spinbutton.di-spin button { min-width: 22px; min-height: 24px; border: none; border-radius: 8px; background-image: none; background-color: transparent; color: %s; transition: background-color 180ms ease, color 340ms ease; }\n"
 		"spinbutton.di-spin button:hover { background-color: %s; }\n",
-		(app->bar_glass && app->bar_style == 0) ? "4px 0 2px 0" : "0",
+		(false) ? "4px 0 2px 0" : "0",
 		bar_bg_color, bar_bg_r, sb_fg,
 		PILL_H, ons, sc,
 		PILL_H, PILL_H,
@@ -1253,75 +1351,8 @@ static void apply_m3_theme_css_pal(struct bar_app *app, const struct m3_palette 
 			".wp-empty { color: rgba(210,218,228,0.68); font-size: 13px; margin: 40px 0; }\n");
 	}
 
-	/* Google-style bottom Dock & App Drawer CSS (adaptive light/dark M3) */
-	{
-		char dock_bg[64], dock_drw_bg[64], dock_bdr[64], dock_hover[64];
-		char dock_ind_run[64], dock_tip_bg[64], dock_tip_fg[64];
-		rgb_css(dock_bg, sizeof(dock_bg), m->surface_container, 1.0);
-		rgb_css(dock_drw_bg, sizeof(dock_drw_bg), m->surface, 1.0);
-		snprintf(dock_bdr, sizeof(dock_bdr), "%s",
-			app->is_light_theme ? "rgba(0,0,0,0.09)" : "rgba(255,255,255,0.11)");
-		snprintf(dock_hover, sizeof(dock_hover), "%s",
-			app->is_light_theme ? "rgba(0,0,0,0.07)" : "rgba(255,255,255,0.10)");
-		rgb_css(dock_ind_run, sizeof(dock_ind_run), m->on_surface_variant, 0.78);
-		rgb_css(dock_tip_bg, sizeof(dock_tip_bg), m->surface_container_highest, 0.96);
-		rgb_css(dock_tip_fg, sizeof(dock_tip_fg), m->on_surface, 0.96);
-
-		g_string_append_printf(css,
-			".dock-shell { background-color: %s; border: none; border-top: 1px solid %s; border-radius: 0; padding: 0 16px; box-shadow: none; transition: border-color 150ms ease, background-color 200ms ease; }\n"
-			".dock-shell-drop { border-top: 2px solid %s; }\n"
-			".dock-drop-bar { min-width: 3px; min-height: 26px; border-radius: 2px; background-color: %s; }\n"
-			".dock-sep { min-width: 1px; min-height: 22px; background-color: %s; margin: 0 6px; }\n"
-			"button.dock-drawer-btn { min-width: 44px; min-height: 44px; border-radius: 11px; background-color: transparent; border: none; transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 140ms ease; }\n"
-			"button.dock-drawer-btn:hover { background-color: %s; transform: scale(1.12); }\n"
-			"button.dock-drawer-btn-open { background-color: %s; }\n"
-			"button.dock-item { min-width: 44px; min-height: 44px; padding: 0; border-radius: 11px; background-color: transparent; border: none; transition: transform 95ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 140ms ease; }\n"
-			"button.dock-item:active { transform: scale(1.04) translateY(-1px); }\n"
-			"button.dock-mag-0  { transform: scale(1.00) translateY(0px); }\n"
-			"button.dock-mag-1  { transform: scale(1.03) translateY(-0.5px); }\n"
-			"button.dock-mag-2  { transform: scale(1.06) translateY(-1.2px); }\n"
-			"button.dock-mag-3  { transform: scale(1.10) translateY(-1.8px); }\n"
-			"button.dock-mag-4  { transform: scale(1.14) translateY(-2.5px); }\n"
-			"button.dock-mag-5  { transform: scale(1.17) translateY(-3.2px); }\n"
-			"button.dock-mag-6  { transform: scale(1.21) translateY(-3.8px); }\n"
-			"button.dock-mag-7  { transform: scale(1.24) translateY(-4.5px); }\n"
-			"button.dock-mag-8  { transform: scale(1.28) translateY(-5.2px); }\n"
-			"button.dock-mag-9  { transform: scale(1.31) translateY(-5.8px); }\n"
-			"button.dock-mag-10 { transform: scale(1.34) translateY(-6.5px); }\n"
-			".dock-ind-wrap { min-height: 3px; margin-top: -2px; }\n"
-			".dock-ind-none { min-width: 4px; min-height: 3px; background-color: transparent; }\n"
-			".dock-ind-run { min-width: 5px; min-height: 3px; border-radius: 2px; background-color: %s; }\n"
-			".dock-ind-focus { min-width: 14px; min-height: 3px; border-radius: 2px; background-color: %s; }\n"
-			".dock-tip-card { background-color: %s; color: %s; border: 1px solid %s; border-radius: 10px; padding: 4px 10px; font-size: 12px; font-weight: 600; box-shadow: 0 4px 14px rgba(0,0,0,0.22); }\n"
-			".dock-drawer-card { background-color: transparent; border: none; border-radius: 0; padding: 12px 34px 0 34px; box-shadow: none; }\n"
-			".dock-drawer-handle { min-width: 38px; min-height: 4px; border-radius: 2px; background-color: %s; margin-top: 2px; margin-bottom: 18px; }\n"
-			"flowbox.dock-drawer-grid { background-color: transparent; padding-bottom: 32px; }\n"
-			"flowbox.dock-drawer-grid flowboxchild { padding: 4px; margin: 0; background: transparent; border: none; outline: none; box-shadow: none; }\n"
-			"button.dock-app-tile { border-radius: 20px; padding: 12px 8px 10px 8px; background-color: transparent; border: none; transition: background-color 140ms ease, transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1); }\n"
-			"button.dock-app-tile:hover { background-color: %s; transform: scale(1.07); }\n"
-			".dock-app-lbl { color: %s; font-size: 12px; font-weight: 500; margin-top: 8px; }\n"
-			"popover.dock-ctx > contents { background-color: %s; border: 1px solid %s; border-radius: 18px; padding: 6px; box-shadow: 0 8px 26px rgba(0,0,0,0.24); }\n"
-			".dock-ctx-bar { border-bottom: 1px solid %s; padding-bottom: 4px; margin-bottom: 2px; }\n"
-			"button.dock-ctx-ico { min-width: 40px; min-height: 36px; border-radius: 12px; color: %s; background-color: transparent; }\n"
-			"button.dock-ctx-ico:hover { background-color: %s; }\n"
-			"button.dock-ctx-btn { padding: 8px 14px; border-radius: 10px; color: %s; font-size: 12.5px; font-weight: 500; background-color: transparent; }\n"
-			"button.dock-ctx-btn:hover { background-color: %s; }\n"
-			"button.dock-ctx-danger { color: #ef4444; }\n",
-			dock_bg, dock_bdr,
-			pri, pri,
-			dock_bdr,
-			dock_hover,
-			dock_hover,
-			dock_ind_run, pri,
-			dock_tip_bg, dock_tip_fg, dock_bdr,
-			dock_ind_run,
-			dock_hover, ons,
-			dock_drw_bg, dock_bdr, dock_bdr,
-			ons, dock_hover,
-			ons, dock_hover);
-	}
-
 	append_v2_theme_css(css, app, m);
+	append_ref_card_css(css, app, m);
 
 	gtk_css_provider_load_from_string(app->css_provider, css->str);
 	g_string_free(css, TRUE);
@@ -1603,11 +1634,6 @@ static void on_vector_icon_draw(GtkDrawingArea *area, cairo_t *cr, int width, in
 
 	switch (role) {
 	case ICON_ON_SURFACE:      rgb = m->on_surface; break;
-	case ICON_DOCK_DRAWER: {
-		static const double dock_glass_fg[3] = {0.95, 0.97, 1.00};
-		rgb = (app->dock_style == 1) ? dock_glass_fg : m->on_surface;
-		break;
-	}
 	case ICON_ON_SURFACE_VAR:  rgb = m->on_surface_variant; break;
 	case ICON_ON_PRIMARY:      rgb = m->on_primary; break;
 	case ICON_ON_PRIMARY_CONT: rgb = m->on_primary_container; break;
@@ -1621,7 +1647,7 @@ static void on_vector_icon_draw(GtkDrawingArea *area, cairo_t *cr, int width, in
 	}
 	case ICON_ARCH:
 		handle = app->h_arch;
-		rgb = (app->bar_style == 2) ? m->on_surface : bar_fg_rgb;
+		rgb = bar_fg_rgb;
 		break;
 	case ICON_MEDIA_BAR:
 		handle = app->media_playing ? app->h_pause : app->h_play;
@@ -1719,12 +1745,21 @@ static void lerp_m3_palette(struct m3_palette *dst, const struct m3_palette *a,
 static void tiny_morph_bin_set_bg(GtkWidget *w, const double *rgb, double alpha);
 static void tiny_morph_bin_set_node_cache(GtkWidget *w, bool allow_cache);
 static void tiny_morph_bin_invalidate_cache(GtkWidget *w, bool allow_cache);
+static void tiny_morph_bin_set_content_clip(GtkWidget *w, bool clip);
 
 static void queue_theme_redraws(struct bar_app *app) {
 	if (app->ws_area) gtk_widget_queue_draw(app->ws_area);
 	if (app->island_card) {
-		tiny_morph_bin_set_bg(app->island_card, app->m3.surface,
-			((app->island_page == ISLAND_LAUNCHER || app->island_page == ISLAND_WALLPAPER) ? 0.84 : 0.97) * app->isl_alpha);
+		static const double di_oled_bg[3] = { 0.055, 0.055, 0.060 };
+		bool di_oled = (app->bar_style == 1 &&
+			(app->island_page == ISLAND_SINGLE_HUB || app->island_page == ISLAND_PILL_PREVIEW ||
+			 app->island_page == ISLAND_NOTIFY || app->island_page == ISLAND_DEVICE ||
+			 app->island_page == ISLAND_CALL || app->island_page == ISLAND_HOME ||
+			 app->island_page == ISLAND_NETWORK || app->island_page == ISLAND_BLUETOOTH ||
+			 app->island_page == ISLAND_WALLPAPER));
+		tiny_morph_bin_set_bg(app->island_card, di_oled ? di_oled_bg : app->m3.surface,
+			(di_oled ? 0.985 : ((app->island_page == ISLAND_LAUNCHER ||
+				app->island_page == ISLAND_WALLPAPER) ? 0.84 : 0.97)) * app->isl_alpha);
 		tiny_morph_bin_invalidate_cache(app->island_card, false);
 		if (app->island_phase != ANIM_HIDDEN) {
 			gtk_widget_queue_draw(app->island_card);
@@ -1745,20 +1780,6 @@ static void queue_theme_redraws(struct bar_app *app) {
 		gtk_widget_queue_draw(app->draw_card);
 	}
 	if (app->draw_win) gtk_widget_queue_draw(app->draw_win);
-	if (app->dock_drw_fade) gtk_widget_queue_draw(app->dock_drw_fade);
-	if (app->dock_drawer_card) {
-		if (app->dock_style == 1) {
-			static const double glass_rgb[3] = {0.075, 0.105, 0.148};
-			double bg_a = app->bar_glass ? 0.80 : 0.64;
-			tiny_morph_bin_set_bg(app->dock_drawer_card, glass_rgb,
-				(app->dock_drawer_open ? bg_a : bg_a * app->dd_alpha));
-		} else {
-			tiny_morph_bin_set_bg(app->dock_drawer_card, app->m3.surface,
-				app->dock_drawer_open ? 1.0 : app->dd_alpha);
-		}
-		tiny_morph_bin_invalidate_cache(app->dock_drawer_card, false);
-		gtk_widget_queue_draw(app->dock_drawer_card);
-	}
 	if (app->clock_tank_area) gtk_widget_queue_draw(app->clock_tank_area);
 	if (app->media_eq_area) gtk_widget_queue_draw(app->media_eq_area);
 	for (int i = 0; i < app->num_vec_icons; i++) {
@@ -1885,6 +1906,18 @@ static void ipc_send(struct bar_app *app, const char *msg) {
 	}
 }
 
+static void on_island_entry_focus_enter(GtkEventControllerFocus *ctrl, gpointer user_data) {
+	(void)ctrl;
+	struct bar_app *app = user_data;
+	ipc_send(app, "FOCUS_ISLAND\n");
+}
+
+static void island_entry_watch_focus(struct bar_app *app, GtkWidget *entry) {
+	GtkEventController *fc = gtk_event_controller_focus_new();
+	g_signal_connect(fc, "enter", G_CALLBACK(on_island_entry_focus_enter), app);
+	gtk_widget_add_controller(entry, fc);
+}
+
 static void run_fire_and_forget(const char *const argv[]) {
 	GSubprocess *proc = g_subprocess_newv(argv,
 		G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL);
@@ -1976,7 +2009,7 @@ static void on_ws_draw(GtkDrawingArea *area, cairo_t *cr, int width, int height,
 	int n_ws = (app->num_workspaces >= 1) ? app->num_workspaces : 1;
 	double pw = ws_total_w(n_ws);
 	double ph = WS_PILL_H;
-	bool is_s2 = (app->bar_style == 2);
+	bool is_s2 = false;
 	if (is_s2) {
 		ph = 38.0;
 		py = ((double)height - ph) * 0.5;
@@ -2209,6 +2242,7 @@ struct _TinyMorphBin {
 	GdkRGBA border_rgba;
 	float border_width;
 	bool node_cache_allowed;
+	bool content_clip;
 	GskRenderNode *cached_child_node;
 };
 
@@ -2265,6 +2299,7 @@ static void tiny_morph_bin_size_allocate(GtkWidget *widget, int width, int heigh
 }
 
 static void tiny_morph_bin_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) {
+	extern guint64 sh70_dbg_child_snaps, sh70_dbg_cache_hits;
 	TinyMorphBin *self = (TinyMorphBin *)widget;
 	int w = gtk_widget_get_width(widget);
 	int h = gtk_widget_get_height(widget);
@@ -2300,26 +2335,43 @@ static void tiny_morph_bin_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) {
 		bool is_opaque = (self->content_alpha >= 0.995f);
 
 		if (is_unit && is_opaque) {
+			sh70_dbg_child_snaps++;
 			g_clear_pointer(&self->cached_child_node, gsk_render_node_unref);
 			gtk_widget_snapshot_child(widget, self->child, snapshot);
 		} else {
 			gtk_snapshot_save(snapshot);
 			if (!is_unit) {
-				float dx = ((float)w - (float)cw * sc) * 0.5f;
-				float dy = ((float)h - (float)ch * sc) * 0.5f;
+				float dx, dy;
+				if (self->content_clip) {
+					/* Page-to-page changes keep the new page at 1:1
+					 * and let the card reveal it; scaling the whole
+					 * panel from 50-80% was the "detached" morph. */
+					/* Growing: anchor top-left so the sidebar/header
+					 * stay visible while the card is smaller. Shrinking:
+					 * centre the smaller page so the card closes around
+					 * it instead of leaving a lopsided empty area. */
+					/* Always keep content centered uniformly so reversing or switching panels never jumps anchor. */
+					dx = ((float)w - (float)cw) * 0.5f;
+					dy = ((float)h - (float)ch) * 0.5f;
+				} else {
+					dx = ((float)w - (float)cw * sc) * 0.5f;
+					dy = ((float)h - (float)ch * sc) * 0.5f;
+				}
 				gtk_snapshot_translate(snapshot, &GRAPHENE_POINT_INIT(dx, dy));
-				gtk_snapshot_scale(snapshot, sc, sc);
+				if (!self->content_clip) gtk_snapshot_scale(snapshot, sc, sc);
 			}
 			if (!is_opaque) {
 				gtk_snapshot_push_opacity(snapshot, self->content_alpha);
 			}
 			if (self->node_cache_allowed) {
 				if (!self->cached_child_node) {
+					sh70_dbg_child_snaps++;
 					GtkSnapshot *csnap = gtk_snapshot_new();
 					gtk_widget_snapshot_child(widget, self->child, csnap);
 					self->cached_child_node = gtk_snapshot_free_to_node(csnap);
 				}
 				if (self->cached_child_node) {
+					sh70_dbg_cache_hits++;
 					gtk_snapshot_append_node(snapshot, self->cached_child_node);
 				}
 			} else {
@@ -2359,6 +2411,7 @@ static void tiny_morph_bin_init(TinyMorphBin *self) {
 	self->corner_r = 20.0f;
 	self->content_alpha = 1.0f;
 	self->node_cache_allowed = true;
+	self->content_clip = false;
 }
 
 static GtkWidget *tiny_morph_bin_new(GtkWidget *child) {
@@ -2385,6 +2438,15 @@ static void tiny_morph_bin_set_border(GtkWidget *w, double r, double g, double b
 	self->border_rgba.blue = (float)b;
 	self->border_rgba.alpha = (float)clamp_d(alpha, 0.0, 1.0);
 	self->border_width = (float)width;
+}
+
+static void tiny_morph_bin_set_content_clip(GtkWidget *w, bool clip) {
+	if (!w) return;
+	TinyMorphBin *self = (TinyMorphBin *)w;
+	if (self->content_clip == clip) return;
+	self->content_clip = clip;
+	g_clear_pointer(&self->cached_child_node, gsk_render_node_unref);
+	gtk_widget_queue_draw(w);
 }
 
 
@@ -2467,14 +2529,62 @@ static void sync_island_widgets(struct bar_app *app) {
 
 	double cw = (app->isl_cw > 1.0) ? app->isl_cw : 1.0;
 	double ch = (app->isl_ch > 1.0) ? app->isl_ch : 1.0;
-	double open_ratio = fmin(app->isl_w / cw, app->isl_h / ch);
-	double content_alpha = clamp_d((open_ratio - 0.34) / 0.44, 0.0, 1.0) * app->isl_alpha;
+	/* Normalized progress smoothstep helpers so fade/handoff never pop on wide aspect ratios. */
+	double anim_t = clamp_d(app->isl_anim_t, 0.0, 1.0);
+	double anim_e = clamp_d(app->isl_anim_e, 0.0, 1.0);
+	bool closing = (app->island_phase == ANIM_CLOSING);
+	bool preview_closing = (closing && app->island_page == ISLAND_PILL_PREVIEW);
+	double close_fade = 1.0, close_content = 1.0, pill_a = 0.0;
+	if (preview_closing) {
+		/* Keep preview content 1:1 and fade it out early while the capsule shrinks,
+		 * then crossfade the centered mini pixel clock in smoothly (no crushed smear or flash). */
+		double uc = clamp_d(anim_t / 0.32, 0.0, 1.0);
+		close_content = (1.0 - uc * uc * (3.0 - 2.0 * uc));
+		double uf = clamp_d((anim_t - 0.68) / 0.32, 0.0, 1.0);
+		close_fade = 1.0 - (uf * uf * (3.0 - 2.0 * uf));
+		double up = clamp_d((anim_t - 0.24) / 0.44, 0.0, 1.0);
+		pill_a = up * up * (3.0 - 2.0 * up);
+	} else if (closing) {
+		/* Drive close crossfade from wall-clock anim_t so the cushioned spring
+		 * undershoot/rebound remains fully visible before handing off to the bar pill. */
+		double uc = clamp_d(anim_t / 0.40, 0.0, 1.0);
+		close_content = (1.0 - uc * uc * (3.0 - 2.0 * uc));
+		double uf = clamp_d((anim_t - 0.78) / 0.22, 0.0, 1.0);
+		close_fade = 1.0 - (uf * uf * (3.0 - 2.0 * uf));
+		double up = clamp_d((anim_t - 0.62) / 0.34, 0.0, 1.0);
+		pill_a = up * up * (3.0 - 2.0 * up);
+	}
+	double content_alpha;
+	if (app->island_phase == ANIM_OPEN) {
+		content_alpha = app->isl_alpha;
+	} else if (closing) {
+		content_alpha = close_content * app->isl_alpha;
+	} else if (app->island_page == ISLAND_PILL_PREVIEW) {
+		double uo = clamp_d((anim_e - 0.08) / 0.46, 0.0, 1.0);
+		content_alpha = uo * uo * (3.0 - 2.0 * uo) * app->isl_alpha;
+	} else if (app->island_page_clip) {
+		content_alpha = app->isl_alpha;
+	} else {
+		double uo = clamp_d((anim_e - 0.10) / 0.62, 0.0, 1.0);
+		content_alpha = uo * uo * (3.0 - 2.0 * uo) * app->isl_alpha;
+	}
 
 	if (app->island_bg_area && gtk_widget_get_visible(app->island_bg_area)) {
 		gtk_widget_set_visible(app->island_bg_area, FALSE);
 	}
-	tiny_morph_bin_set_bg(app->island_card, app->m3.surface,
-		((app->island_page == ISLAND_LAUNCHER || app->island_page == ISLAND_WALLPAPER) ? 0.84 : 0.97) * app->isl_alpha);
+	static const double di_oled_bg[3] = { 0.055, 0.055, 0.060 };
+	/* Unified OLED dark surface across Dynamic Island hub, preview, settings, wifi, wallpaper & cards. */
+	bool di_oled = (app->bar_style == 1 &&
+		(app->island_page == ISLAND_SINGLE_HUB || app->island_page == ISLAND_PILL_PREVIEW ||
+		 app->island_page == ISLAND_NOTIFY ||
+		 app->island_page == ISLAND_DEVICE || app->island_page == ISLAND_CALL ||
+		 app->island_page == ISLAND_HOME || app->island_page == ISLAND_NETWORK ||
+		 app->island_page == ISLAND_BLUETOOTH || app->island_page == ISLAND_WALLPAPER));
+	double bg_alpha = (app->island_phase == ANIM_HIDDEN) ? 0.0
+		: ((di_oled ? 0.985 : ((app->island_page == ISLAND_LAUNCHER || app->island_page == ISLAND_WALLPAPER) ? 0.84 : 0.97)) * app->isl_alpha * close_fade);
+	tiny_morph_bin_set_bg(app->island_card, di_oled ? di_oled_bg : app->m3.surface, bg_alpha);
+	/* No outer border: eliminates both the hover/card border and the collapse white-box artifact. */
+	tiny_morph_bin_set_border(app->island_card, 0, 0, 0, 0, 0);
 	if (app->island_stack) {
 		bool anim_phase = (app->island_phase == ANIM_OPENING || app->island_phase == ANIM_CLOSING);
 		tiny_morph_bin_set_node_cache(app->island_card,
@@ -2489,42 +2599,122 @@ static void sync_island_widgets(struct bar_app *app) {
 	} else {
 		update_surface_input_rect(app->island_win, 0, 0, 0, 0);
 	}
+	/* While the overlay is visible it owns the pill; hiding the bar's own
+	 * pill prevents its bright text bleeding through the 98.5% panel. */
+	if (app->notch_btn) {
+		double pill_opacity = (app->island_phase == ANIM_HIDDEN) ? 1.0
+			: (closing ? pill_a : 0.0);
+		gtk_widget_set_opacity(app->notch_btn, pill_opacity);
+		if (closing && pill_a > 0.001 && app->notch_pill_area) {
+			gtk_widget_queue_draw(app->notch_pill_area);
+		}
+		if (app->island_phase == ANIM_HIDDEN && app->notch_pill_area) {
+			int tw = di_pill_target_width(app);
+			int th = di_pill_target_height(app);
+			bool min_c = di_pill_is_minimal_compact(app);
+			app->pill_cur_w = (double)tw;
+			app->pill_cur_h = (double)th;
+			app->pill_vel_w = 0.0;
+			app->pill_vel_h = 0.0;
+			app->pill_hover_t = min_c ? 0.0 : 1.0;
+			app->pill_min_clock_a = min_c ? 1.0 : 0.0;
+			if (app->notch_btn) {
+				if (min_c) gtk_widget_add_css_class(app->notch_btn, "sb-notch-minimal");
+				else gtk_widget_remove_css_class(app->notch_btn, "sb-notch-minimal");
+			}
+			gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(app->notch_pill_area), tw);
+			gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(app->notch_pill_area), th);
+			sync_bar_win_height(app, app->island_minimal_mode ? 34 : 62);
+			sync_bar_input_region(app);
+			gtk_widget_queue_draw(app->notch_pill_area);
+		}
+	}
 }
 
 static gboolean on_island_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer user_data) {
 	struct bar_app *app = user_data;
+	static gint64 perf_t0 = 0;
+	static int perf_frames = 0;
+	static double perf_max_dt = 0.0;
+	static double perf_first_dt = 0.0;
+	static int perf_max_idx = 0;
 	gint64 now_us = gdk_frame_clock_get_frame_time(clock);
+	gint64 prev_tick_us = app->isl_last_us;
 	gint64 nom_us = bar_nom_dt_us(app);
-	gint64 dt_us = (app->isl_last_us > 0) ? (now_us - app->isl_last_us) : nom_us;
-	if (dt_us <= 0 || dt_us > nom_us * 3) dt_us = nom_us;
-	if (dt_us > 33333) dt_us = 33333;
 	app->isl_last_us = now_us;
-	double dt = (double)dt_us / 1000000.0;
-
-	double k = (app->island_phase == ANIM_CLOSING) ? 290.0 : 210.0;
-	double damp = (app->island_phase == ANIM_CLOSING) ? 33.0 : 27.0;
-
-	spring_step(&app->isl_x, &app->isl_vx, app->isl_tx, k, damp, dt);
-	spring_step(&app->isl_y, &app->isl_vy, app->isl_ty, k, damp, dt);
-	spring_step(&app->isl_w, &app->isl_vw, app->isl_tw, k, damp, dt);
-	spring_step(&app->isl_h, &app->isl_vh, app->isl_th, k, damp, dt);
+	double real_dt = (prev_tick_us > 0) ? (double)(now_us - prev_tick_us) / 1000000.0
+		: (double)nom_us / 1000000.0;
+	/* Time-based morph: wall-clock duration (not frame count) keeps the panel
+	 * opening/closing snappy even if a frame is slow. OutQuint opens in 340ms
+	 * and closes in 260ms, matching the reference's feel. */
+	if (app->isl_anim_t0_us == 0) app->isl_anim_t0_us = now_us;
+	bool is_closing = (app->island_phase == ANIM_CLOSING);
+	double dur = is_closing ? 0.56 : 0.62;
+	/* Visual-QA helper: KASUMI_DEBUG_SLOW_ANIM=1 stretches the morph so a
+	 * screenshot loop can inspect intermediate frames. */
+	const char *slow_anim = g_getenv("KASUMI_DEBUG_SLOW_ANIM");
+	if (slow_anim && slow_anim[0]) dur *= 4.545;
+	double t = (double)(now_us - app->isl_anim_t0_us) / 1000000.0 / dur;
+	if (t < 0.0) t = 0.0;
+	if (t > 1.0) t = 1.0;
+	double e;
+	if (is_closing) {
+		/* Cushioned liquid spring retraction (zeta=0.74, omega=8.2):
+		 * brisk shrink -> gentle ~3% soft compression cushion -> smooth rebound settle. */
+		const double zeta = 0.74;
+		const double omega = 8.2;
+		const double sq = sqrt(1.0 - zeta * zeta);
+		const double wd = omega * sq;
+		const double coef = zeta / sq;
+		double c_end = 1.0 - exp(-zeta * omega) * (cos(wd) + coef * sin(wd));
+		double raw = 1.0 - exp(-zeta * omega * t) * (cos(wd * t) + coef * sin(wd * t));
+		e = (c_end > 1e-6) ? (raw / c_end) : t;
+		if (t >= 1.0 - 1e-9) e = 1.0;
+	} else {
+		/* Silky liquid spring (zeta=0.91, omega=7.0), normalized to 1.0 at t=1 */
+		const double zeta = 0.91;
+		const double omega = 7.0;
+		const double wd = omega * sqrt(1.0 - zeta * zeta);
+		double c_end = 1.0 - exp(-zeta * omega) * (cos(wd) + (zeta / sqrt(1.0 - zeta * zeta)) * sin(wd));
+		double raw = 1.0 - exp(-zeta * omega * t) * (cos(wd * t) + (zeta / sqrt(1.0 - zeta * zeta)) * sin(wd * t));
+		e = (c_end > 1e-6) ? (raw / c_end) : t;
+		if (t >= 1.0 - 1e-9) e = 1.0;
+	}
+	app->isl_anim_t = t;
+	app->isl_anim_e = e;
+	app->isl_x = app->isl_fx + (app->isl_tx - app->isl_fx) * e;
+	app->isl_y = app->isl_fy + (app->isl_ty - app->isl_fy) * e;
+	app->isl_w = app->isl_fw + (app->isl_tw - app->isl_fw) * e;
+	app->isl_h = app->isl_fh + (app->isl_th - app->isl_fh) * e;
+	app->isl_r = app->isl_fr + (app->isl_tr - app->isl_fr) * clamp_d(e, 0.0, 1.0);
+	app->isl_vx = app->isl_vy = app->isl_vw = app->isl_vh = 0.0;
 	if (app->isl_w < 40.0) app->isl_w = 40.0;
-	if (app->isl_h < 24.0) app->isl_h = 24.0;
+	if (app->isl_h < 22.0) app->isl_h = 22.0;
 
-	app->isl_r = lerp_d(app->isl_r, app->isl_tr, 1.0 - exp(-15.0 * dt));
-	double target_a = (app->island_phase == ANIM_CLOSING) ? 0.0 : 1.0;
-	app->isl_alpha = lerp_d(app->isl_alpha, target_a, 1.0 - exp(-16.0 * dt));
+	/* Keep the overlay opaque while it shrinks; sync_island_widgets fades the
+	 * card and crossfades the bar pill during the last part of the motion. */
+	double target_a = 1.0;
+	app->isl_alpha = target_a;
 
 	sync_island_widgets(app);
 
-	bool settled = fabs(app->isl_x - app->isl_tx) < 0.6 &&
-		fabs(app->isl_y - app->isl_ty) < 0.6 &&
-		fabs(app->isl_w - app->isl_tw) < 0.6 &&
-		fabs(app->isl_h - app->isl_th) < 0.6 &&
-		fabs(app->isl_vx) < 5.0 && fabs(app->isl_vw) < 5.0 &&
-		fabs(app->isl_alpha - target_a) < 0.025;
+	bool settled = (t >= 1.0 - 1e-9);
 
 	if (settled) {
+		if (perf_t0 && g_getenv("KASUMI_DEBUG_PERF")) {
+			double ms = (double)(now_us - perf_t0) / 1000.0;
+			g_printerr("ISLAND_PERF page=%d frames=%d total_ms=%.0f avg_fps=%.1f first_ms=%.0f max_frame_ms=%.0f max_idx=%d snaps=%llu cache=%llu\n",
+				(int)app->island_page, perf_frames, ms,
+				(ms > 0.0) ? (perf_frames * 1000.0 / ms) : 0.0,
+				perf_first_dt * 1000.0, perf_max_dt * 1000.0, perf_max_idx,
+				(unsigned long long)sh70_dbg_child_snaps,
+				(unsigned long long)sh70_dbg_cache_hits);
+		}
+		perf_t0 = 0;
+		perf_frames = 0;
+		perf_max_dt = 0.0;
+		perf_first_dt = 0.0;
+		perf_max_idx = 0;
 		app->isl_x = app->isl_tx;
 		app->isl_y = app->isl_ty;
 		app->isl_w = app->isl_tw;
@@ -2534,11 +2724,20 @@ static gboolean on_island_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer
 		app->isl_vx = app->isl_vy = app->isl_vw = app->isl_vh = 0.0;
 		app->isl_last_us = 0;
 		app->isl_tick_id = 0;
+		app->isl_anim_t = 1.0;
+		app->isl_anim_e = 1.0;
 		if (app->island_phase == ANIM_CLOSING) {
 			app->island_phase = ANIM_HIDDEN;
 			app->island_page = ISLAND_NONE;
-			sync_island_widgets(app);
+			app->island_hovering = false;
+			app->island_opened_by_hover = false;
+			app->isl_alpha = 0.0;
+			if (app->island_leave_timeout) {
+				g_source_remove(app->island_leave_timeout);
+				app->island_leave_timeout = 0;
+			}
 			gtk_widget_set_visible(app->island_win, FALSE);
+			sync_island_widgets(app);
 			if (!app->bar_glass) ipc_send(app, "ISLAND_BLUR 0\n");
 			ipc_send(app, "RESTORE_FOCUS\n");
 		} else {
@@ -2546,6 +2745,12 @@ static gboolean on_island_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer
 			sync_island_widgets(app);
 		}
 		return G_SOURCE_REMOVE;
+	}
+	if (g_getenv("KASUMI_DEBUG_PERF")) {
+		if (!perf_t0) perf_t0 = now_us;
+		if (perf_frames == 0) perf_first_dt = real_dt;
+		perf_frames++;
+		if (real_dt > perf_max_dt) { perf_max_dt = real_dt; perf_max_idx = perf_frames; }
 	}
 	(void)widget;
 	return G_SOURCE_CONTINUE;
@@ -2555,16 +2760,20 @@ static void get_island_page_dims(enum island_page page, double *w, double *h) {
 	switch (page) {
 	case ISLAND_LAUNCHER:   *w = 340.0; *h = 440.0; break;
 	case ISLAND_NETWORK:
-	case ISLAND_BLUETOOTH:  *w = 620.0; *h = 408.0; break;
+	case ISLAND_BLUETOOTH:  *w = 780.0; *h = 324.0; break;
 	case ISLAND_AUDIO:      *w = 328.0; *h = 152.0; break;
 	case ISLAND_MEDIA:      *w = 368.0; *h = 168.0; break;
 	case ISLAND_CLOCK:      *w = 800.0; *h = 356.0; break;
 	case ISLAND_POWER:      *w = 560.0; *h = 128.0; break;
-	case ISLAND_HOME:       *w = 680.0; *h = 416.0; break;
+	case ISLAND_HOME:       *w = 780.0; *h = 324.0; break;
 	case ISLAND_WALLPAPER:  *w = 740.0; *h = 490.0; break;
 	case ISLAND_WINDOWS:    *w = 640.0; *h = 430.0; break;
-	case ISLAND_SINGLE_HUB: *w = 760.0; *h = 410.0; break;
-	default:                *w = 320.0; *h = 220.0; break;
+	case ISLAND_SINGLE_HUB: *w = 780.0; *h = 324.0; break;
+	case ISLAND_NOTIFY:     *w = 500.0; *h = 124.0; break;
+	case ISLAND_DEVICE:     *w = 420.0; *h = 98.0; break;
+	case ISLAND_CALL:         *w = 500.0; *h = 124.0; break;
+	case ISLAND_PILL_PREVIEW: *w = 340.0; *h = 54.0;  break;
+	default:                  *w = 320.0; *h = 220.0; break;
 	}
 }
 
@@ -2581,7 +2790,11 @@ static const char *island_page_name(enum island_page page) {
 	case ISLAND_WALLPAPER:  return "wallpaper";
 	case ISLAND_WINDOWS:    return "windows";
 	case ISLAND_SINGLE_HUB: return "singlehub";
-	default:                return "launcher";
+	case ISLAND_NOTIFY:     return "notify";
+	case ISLAND_DEVICE:     return "device";
+	case ISLAND_CALL:         return "call";
+	case ISLAND_PILL_PREVIEW: return "pillpreview";
+	default:                  return "launcher";
 	}
 }
 
@@ -2599,8 +2812,9 @@ static void poll_sys_telemetry(struct bar_app *app);
 static gboolean on_media_eq_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer user_data);
 static void start_media_eq_capture(struct bar_app *app);
 static void stop_media_eq_capture(struct bar_app *app);
-static gboolean on_clock_tank_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer user_data);
 static void hide_wifi_pw_panel(struct bar_app *app);
+static void set_wifi_status_msg(struct bar_app *app, const char *msg);
+static void set_bt_status_msg(struct bar_app *app, const char *msg);
 static void poll_async_status(struct bar_app *app);
 static void populate_wallpaper_grid(struct bar_app *app);
 
@@ -2610,19 +2824,62 @@ static void hide_island(struct bar_app *app) {
 		return;
 	}
 	hide_wifi_pw_panel(app);
+	if (app->island_leave_timeout) {
+		g_source_remove(app->island_leave_timeout);
+		app->island_leave_timeout = 0;
+	}
+	app->island_opened_by_hover = false;
 	int win_w = gtk_widget_get_width(app->bar_win);
 	if (win_w < 640) win_w = 1280;
 	double screen_w = (double)(win_w + 20);
 
+	bool is_preview_close = (app->island_page == ISLAND_PILL_PREVIEW);
 	app->island_phase = ANIM_CLOSING;
+	app->island_page_clip = is_preview_close;
+	sh70_dbg_child_snaps = 0;
+	sh70_dbg_cache_hits = 0;
+	tiny_morph_bin_set_content_clip(app->island_card, is_preview_close);
+	app->isl_fx = app->isl_x;
+	app->isl_fy = app->isl_y;
+	app->isl_fw = app->isl_w;
+	app->isl_fh = app->isl_h;
+	app->isl_fr = app->isl_r;
+	app->isl_anim_t0_us = 0;
+	app->isl_anim_t = 0.0;
+	app->isl_anim_e = 0.0;
 	if (app->bar_style == 1) {
 		app->isl_anchor_cx = screen_w * 0.5;
 	}
-	app->isl_tx = clamp_d(app->isl_anchor_cx - 72.0, 12.0, screen_w - 156.0);
-	app->isl_ty = (app->bar_style == 1) ? 0.0 : 2.0;
-	app->isl_tw = 144.0;
-	app->isl_th = 34.0;
-	app->isl_tr = 17.0;
+	double cw = (app->bar_style == 1) ? (double)di_pill_target_width(app) : 144.0;
+	double ch = (app->bar_style == 1) ? (double)di_pill_target_height(app) : 34.0;
+	app->isl_tx = clamp_d(app->isl_anchor_cx - cw * 0.5, 12.0, screen_w - cw - 12.0);
+	app->isl_ty = (app->bar_style == 1) ? (di_pill_is_minimal_compact(app) ? 4.0 : 8.0) : 2.0;
+	app->isl_tw = cw;
+	app->isl_th = ch;
+	app->isl_tr = (app->bar_style == 1) ? fmin(20.0, ch * 0.5) : 17.0;
+	/* Prepare the collapsed pill underneath: it fades in as the shrinking
+	 * overlay reaches the same rect, so the close never passes through blank. */
+	if (app->bar_style == 1) {
+		app->pill_cur_w = cw;
+		app->pill_cur_h = ch;
+		app->pill_vel_w = 0.0;
+		app->pill_vel_h = 0.0;
+		bool min_c = di_pill_is_minimal_compact(app);
+		app->pill_hover_t = min_c ? 0.0 : 1.0;
+		app->pill_min_clock_a = min_c ? 1.0 : 0.0;
+		if (app->notch_btn) {
+			if (di_pill_is_minimal_compact(app)) {
+				gtk_widget_add_css_class(app->notch_btn, "sb-notch-minimal");
+			} else {
+				gtk_widget_remove_css_class(app->notch_btn, "sb-notch-minimal");
+			}
+		}
+		if (app->notch_pill_area) {
+			gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(app->notch_pill_area), (int)lround(cw));
+			gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(app->notch_pill_area), (int)lround(ch));
+			gtk_widget_queue_draw(app->notch_pill_area);
+		}
+	}
 	if (app->isl_tick_id == 0) {
 		GdkFrameClock *fc = gtk_widget_get_frame_clock(app->island_win);
 		app->isl_last_us = fc ? gdk_frame_clock_get_frame_time(fc) : 0;
@@ -2637,10 +2894,11 @@ static void on_bar_root_pressed(GtkGestureClick *gesture, int n_press, double x,
 	if (!app || app->island_phase == ANIM_HIDDEN || app->island_phase == ANIM_CLOSING) return;
 	GtkWidget *picked = app->bar_root ? gtk_widget_pick(app->bar_root, x, y, GTK_PICK_DEFAULT) : NULL;
 	for (GtkWidget *w = picked; w && w != app->bar_root; w = gtk_widget_get_parent(w)) {
-		if (GTK_IS_BUTTON(w) || w == app->ws_area || w == app->media_eq_bar || w == app->s2_media_pill) {
+		if (GTK_IS_BUTTON(w) || w == app->ws_area || w == app->media_eq_bar) {
 			return;
 		}
 	}
+	if (app->island_pinned && app->bar_style == 1) return;
 	hide_island(app);
 }
 
@@ -2652,10 +2910,14 @@ static void sync_conn_tab_ui(struct bar_app *app, bool show_bt) {
 	if (app->conn_seg_wifi && app->conn_seg_bt) {
 		if (show_bt) {
 			gtk_widget_remove_css_class(app->conn_seg_wifi, "di-chip-active");
+			gtk_widget_remove_css_class(app->conn_seg_wifi, "conn-tab-active");
 			gtk_widget_add_css_class(app->conn_seg_bt, "di-chip-active");
+			gtk_widget_add_css_class(app->conn_seg_bt, "conn-tab-active");
 		} else {
 			gtk_widget_add_css_class(app->conn_seg_wifi, "di-chip-active");
+			gtk_widget_add_css_class(app->conn_seg_wifi, "conn-tab-active");
 			gtk_widget_remove_css_class(app->conn_seg_bt, "di-chip-active");
+			gtk_widget_remove_css_class(app->conn_seg_bt, "conn-tab-active");
 		}
 	}
 }
@@ -2668,18 +2930,29 @@ static bool is_hub_embedded_page(const struct bar_app *app, enum island_page p) 
 		p == ISLAND_WALLPAPER || p == ISLAND_POWER);
 }
 
+static bool island_is_large_panel(enum island_page p) {
+	return p == ISLAND_SINGLE_HUB || p == ISLAND_NETWORK || p == ISLAND_BLUETOOTH ||
+		p == ISLAND_HOME || p == ISLAND_WALLPAPER;
+}
+
 static void sync_hub_global_tabs(struct bar_app *app, enum island_page page) {
 	if (!app || !app->hub_global_tabs) return;
 	bool emb = is_hub_embedded_page(app, page);
 	gtk_widget_set_visible(app->hub_global_tabs, emb);
 	if (app->hub_inner_tabs_row) gtk_widget_set_visible(app->hub_inner_tabs_row, FALSE);
 	if (!emb) return;
-	for (int i = 0; i < 4; i++) {
+	for (int i = 0; i < 5; i++) {
 		if (!app->hub_g_tab_btns[i]) continue;
 		if (page == ISLAND_SINGLE_HUB && app->hub_active_tab == i)
 			gtk_widget_add_css_class(app->hub_g_tab_btns[i], "hub-tab-active");
 		else
 			gtk_widget_remove_css_class(app->hub_g_tab_btns[i], "hub-tab-active");
+	}
+	if (app->hub_g_pin_btn) {
+		if (app->island_pinned)
+			gtk_widget_add_css_class(app->hub_g_pin_btn, "hub-tab-active");
+		else
+			gtk_widget_remove_css_class(app->hub_g_pin_btn, "hub-tab-active");
 	}
 	if (app->hub_g_conn_btn) {
 		if (page == ISLAND_NETWORK || page == ISLAND_BLUETOOTH)
@@ -2721,7 +2994,9 @@ static void sync_hub_global_tabs(struct bar_app *app, enum island_page page) {
 
 static void show_island(struct bar_app *app, enum island_page page, GtkWidget *anchor_pill) {
 	if (!app->island_win) return;
+	enum island_page old_page = app->island_page;
 	hide_menu(app);
+	app->island_opened_by_hover = false;
 
 	int win_w = gtk_widget_get_width(app->bar_win);
 	if (win_w < 640) win_w = 1280;
@@ -2729,12 +3004,30 @@ static void show_island(struct bar_app *app, enum island_page page, GtkWidget *a
 
 	double tw = 340.0, th = 300.0;
 	get_island_page_dims(page, &tw, &th);
+	if (page == ISLAND_NOTIFY) {
+		tw = 500.0;
+		th = app->notif_current_has_reply ? 168.0 : 124.0;
+	}
+	if (page == ISLAND_CALL) {
+		bool big = app->call_ringing && !app->call_answering;
+		tw = big ? 360.0 : 500.0;
+		th = big ? 270.0 : 124.0;
+	}
 	if (page == ISLAND_CLOCK && app->bar_style != 2) {
 		tw = 560.0;
 		th = 272.0;
+	} else if (page == ISLAND_PILL_PREVIEW) {
+		tw = (double)di_pill_preview_width(app);
+		th = 54.0;
+	} else if (page == ISLAND_SINGLE_HUB) {
+		tw = 780.0;
+		th = 324.0;
+	} else if (page == ISLAND_HOME || page == ISLAND_NETWORK || page == ISLAND_BLUETOOTH) {
+		tw = 780.0;
+		th = 324.0;
 	} else if (is_hub_embedded_page(app, page)) {
-		tw = 760.0;
-		th = 460.0;
+		tw = 780.0;
+		th = 324.0;
 	}
 	if (tw > screen_w - 24.0) tw = screen_w - 24.0;
 	sync_hub_global_tabs(app, page);
@@ -2744,7 +3037,7 @@ static void show_island(struct bar_app *app, enum island_page page, GtkWidget *a
 	app->isl_anchor_cx = acx;
 
 	double tx = clamp_d(acx - tw * 0.5, 12.0, screen_w - tw - 12.0);
-	double ty = 6.0;
+	double ty = (app->bar_style == 1) ? 8.0 : 6.0;
 	if (page == ISLAND_LAUNCHER || page == ISLAND_WALLPAPER) {
 		int oh = (app->out_h > 0) ? (app->out_h - 50) : 670;
 		tx = clamp_d((screen_w - tw) * 0.5, 12.0, screen_w - tw - 12.0);
@@ -2752,12 +3045,31 @@ static void show_island(struct bar_app *app, enum island_page page, GtkWidget *a
 	} else if (page == ISLAND_POWER) {
 		tx = clamp_d((screen_w - tw) * 0.5, 12.0, screen_w - tw - 12.0);
 		ty = 6.0;
+	} else if (page == ISLAND_PILL_PREVIEW) {
+		tx = clamp_d((screen_w - tw) * 0.5, 12.0, screen_w - tw - 12.0);
+		ty = 4.0;
 	} else if (page == ISLAND_SINGLE_HUB || app->bar_style == 1) {
 		tx = clamp_d((screen_w - tw) * 0.5, 12.0, screen_w - tw - 12.0);
-		ty = 6.0;
+		ty = 8.0;
 	}
 
 	bool was_hidden = (app->island_phase == ANIM_HIDDEN);
+	bool from_preview = (app->island_page == ISLAND_PILL_PREVIEW);
+	bool page_morph = !was_hidden && !from_preview && old_page != page &&
+		island_is_large_panel(old_page) && island_is_large_panel(page);
+	tiny_morph_bin_set_content_clip(app->island_card, page_morph);
+	app->island_page_clip = page_morph;
+	sh70_dbg_child_snaps = 0;
+	sh70_dbg_cache_hits = 0;
+	if ((was_hidden || from_preview) && page == ISLAND_SINGLE_HUB) {
+		app->media_panel_mode = 0;
+		/* Media page while a track exists, pixel clock when idle — the
+		 * reference's idleView rule. */
+		hub_apply_view(app,
+			(app->media_available && app->media_track_str[0]) ? 1 : 0);
+	}
+	hub_media_panel_sync(app);
+	if (page == ISLAND_SINGLE_HUB) hub_apply_view(app, app->hub_active_tab);
 	app->island_page = page;
 	app->island_phase = ANIM_OPENING;
 	app->isl_tx = tx;
@@ -2766,19 +3078,26 @@ static void show_island(struct bar_app *app, enum island_page page, GtkWidget *a
 	app->isl_th = th;
 	app->isl_cw = tw;
 	app->isl_ch = th;
-	app->isl_tr = 26.0;
+	app->isl_tr = (page == ISLAND_PILL_PREVIEW) ? 20.0 : ((app->bar_style == 1) ? 30.0 : 26.0);
 
 	if (was_hidden) {
-		app->isl_x = clamp_d(acx - 72.0, 12.0, screen_w - 156.0);
-		app->isl_y = 2.0;
-		app->isl_w = 144.0;
-		app->isl_h = 34.0;
-		app->isl_r = 17.0;
-		app->isl_alpha = 0.20;
+		double cw = (app->bar_style == 1)
+			? ((app->pill_cur_w > 40.0) ? app->pill_cur_w : (double)di_pill_target_width(app))
+			: 144.0;
+		double ch = (app->bar_style == 1)
+			? ((app->pill_cur_h > 16.0) ? app->pill_cur_h : (double)di_pill_target_height(app))
+			: 34.0;
+		app->isl_x = clamp_d(acx - cw * 0.5, 12.0, screen_w - cw - 12.0);
+		app->isl_y = (app->bar_style == 1) ? (di_pill_is_minimal_compact(app) ? 4.0 : 8.0) : 2.0;
+		app->isl_w = cw;
+		app->isl_h = ch;
+		app->isl_r = (app->bar_style == 1) ? fmin(20.0, ch * 0.5) : 17.0;
+		app->isl_alpha = (app->bar_style == 1) ? 1.0 : 0.20;
 		app->isl_vx = app->isl_vy = app->isl_vw = app->isl_vh = 0.0;
 	}
 
-	gtk_stack_set_transition_duration(GTK_STACK(app->island_stack), was_hidden ? 0 : 105);
+	gtk_stack_set_transition_duration(GTK_STACK(app->island_stack),
+		was_hidden ? 0 : (page_morph ? 260 : 230));
 	gtk_stack_set_visible_child_name(GTK_STACK(app->island_stack), island_page_name(page));
 
 	if (page == ISLAND_LAUNCHER) {
@@ -2795,33 +3114,24 @@ static void show_island(struct bar_app *app, enum island_page page, GtkWidget *a
 		}
 	} else if (page == ISLAND_NETWORK || page == ISLAND_BLUETOOTH) {
 		sync_conn_tab_ui(app, page == ISLAND_BLUETOOTH);
-		if (app->conn_wifi_hub_area) {
-			if (app->conn_wifi_tick_id == 0) {
-				app->conn_wifi_tick_id = gtk_widget_add_tick_callback(
-					app->conn_wifi_hub_area, on_conn_float_tick, app, NULL);
-			}
-			gtk_widget_queue_draw(app->conn_wifi_hub_area);
-		}
-		if (app->conn_bt_hub_area) {
-			if (app->conn_bt_tick_id == 0) {
-				app->conn_bt_tick_id = gtk_widget_add_tick_callback(
-					app->conn_bt_hub_area, on_conn_float_tick, app, NULL);
-			}
-			gtk_widget_queue_draw(app->conn_bt_hub_area);
-		}
+		hide_wifi_pw_panel(app);
+		set_wifi_status_msg(app, "");
+		set_bt_status_msg(app, "");
 		refresh_network_bt_page(app, false);
 	} else if (page == ISLAND_AUDIO) {
 		refresh_audio_page(app);
-	} else if (page == ISLAND_MEDIA || page == ISLAND_SINGLE_HUB) {
+	} else if (page == ISLAND_MEDIA || page == ISLAND_SINGLE_HUB || page == ISLAND_PILL_PREVIEW) {
 		if (page == ISLAND_SINGLE_HUB) {
 			poll_ext_telemetry(app);
 			fetch_weather_async(app, false);
 			if (app->hub_dash_area) gtk_widget_queue_draw(app->hub_dash_area);
 			if (app->hub_perf_area) gtk_widget_queue_draw(app->hub_perf_area);
 			if (app->hub_weather_area) gtk_widget_queue_draw(app->hub_weather_area);
+		} else if (page == ISLAND_PILL_PREVIEW) {
+			if (app->pill_preview_area) gtk_widget_queue_draw(app->pill_preview_area);
 		}
 		start_media_eq_capture(app);
-		if (page == ISLAND_SINGLE_HUB) {
+		if (page == ISLAND_SINGLE_HUB || page == ISLAND_PILL_PREVIEW) {
 			if (app->hub_stack && app->hub_anim_tick == 0) {
 				app->eq_last_us = 0;
 				app->hub_anim_tick = gtk_widget_add_tick_callback(
@@ -2839,10 +3149,11 @@ static void show_island(struct bar_app *app, enum island_page page, GtkWidget *a
 		rebuild_usage_list(app);
 	}
 	if (page == ISLAND_HOME) {
-		sync_style_selector_ui(app);
 		sync_disp_preset_ui(app);
 		if (app->home_back_btn) {
-			gtk_widget_set_visible(app->home_back_btn, FALSE);
+			/* Without the old navigation bar the sidebar needs its way back
+			 * to the island. */
+			gtk_widget_set_visible(app->home_back_btn, app->bar_style == 1);
 		}
 	}
 	if (page == ISLAND_CLOCK || page == ISLAND_HOME) {
@@ -2876,13 +3187,25 @@ static void show_island(struct bar_app *app, enum island_page page, GtkWidget *a
 		}
 	}
 
+	app->isl_fx = app->isl_x;
+	app->isl_fy = app->isl_y;
+	app->isl_fw = app->isl_w;
+	app->isl_fh = app->isl_h;
+	app->isl_fr = app->isl_r;
+	app->isl_anim_t0_us = 0;
+	app->isl_anim_t = 0.0;
+	app->isl_anim_e = 0.0;
+
 	tiny_morph_bin_invalidate_cache(app->island_card,
-		was_hidden && !(page == ISLAND_CLOCK && app->bar_style == 2) &&
+		was_hidden &&
 		page != ISLAND_NETWORK && page != ISLAND_BLUETOOTH &&
 		page != ISLAND_SINGLE_HUB);
 	sync_island_widgets(app);
 	gtk_widget_set_visible(app->island_win, TRUE);
 	gtk_window_present(GTK_WINDOW(app->island_win));
+	if (app->island_pinned || page == ISLAND_LAUNCHER || page == ISLAND_WALLPAPER) {
+		ipc_send(app, "FOCUS_ISLAND\n");
+	}
 	if (page == ISLAND_LAUNCHER) {
 		gtk_widget_grab_focus(app->search_entry);
 	} else if (page == ISLAND_WALLPAPER && app->wp_search_entry) {
@@ -3119,44 +3442,6 @@ static void on_theme_sun_clicked(GtkButton *btn, gpointer user_data) {
 	start_theme_transition(app, false);
 }
 
-static void __attribute__((unused)) show_desktop_menu(struct bar_app *app, int cx, int cy) {
-	if (!app->menu_win) return;
-	hide_island(app);
-
-	int bw = gtk_widget_get_width(app->bar_win);
-	int ow = (app->out_w > 0) ? app->out_w : (bw > 600 ? bw + 20 : 1280);
-	int oh = (app->out_h > 0) ? (app->out_h - 50) : 670;
-	double mw = 216.0;
-	double mh = 192.0;
-
-	double tx = clamp_d((double)cx, 10.0, (double)ow - mw - 12.0);
-	double ty = clamp_d((double)cy, 8.0, (double)oh - mh - 12.0);
-
-	gtk_stack_set_transition_type(GTK_STACK(app->menu_stack), GTK_STACK_TRANSITION_TYPE_NONE);
-	gtk_stack_set_visible_child_name(GTK_STACK(app->menu_stack), "main");
-	gtk_stack_set_transition_type(GTK_STACK(app->menu_stack),
-		GTK_STACK_TRANSITION_TYPE_SLIDE_LEFT_RIGHT);
-	sync_display_controls(app);
-
-	app->menu_phase = ANIM_OPENING;
-	app->menu_tx = tx;
-	app->menu_ty = ty;
-	app->menu_tw = mw;
-	app->menu_th = mh;
-	app->menu_x = tx;
-	app->menu_y = ty;
-	app->menu_w = mw;
-	app->menu_h = mh;
-	app->menu_scale = 0.88;
-	app->menu_alpha = 0.05;
-	app->menu_vscale = app->menu_vw = app->menu_vh = 0.0;
-
-	sync_menu_widgets(app);
-	gtk_widget_set_visible(app->menu_win, TRUE);
-	gtk_window_present(GTK_WINDOW(app->menu_win));
-	gtk_window_set_focus(GTK_WINDOW(app->menu_win), NULL);
-	ensure_menu_tick(app);
-}
 
 /* --- Action Handlers --- */
 
@@ -3256,7 +3541,7 @@ static GtkWidget *make_app_icon_widget(struct bar_app *app, const char *app_id,
 	return img;
 }
 
-static void on_dock_app_clicked(GtkButton *btn, gpointer user_data) {
+static void on_draw_app_clicked(GtkButton *btn, gpointer user_data) {
 	struct bar_app *app = user_data;
 	const char *id = g_object_get_data(G_OBJECT(btn), "win-id");
 	if (!id) return;
@@ -3266,10 +3551,8 @@ static void on_dock_app_clicked(GtkButton *btn, gpointer user_data) {
 	if (app->draw_open) toggle_draw_pad(app);
 }
 
-static void rebuild_dock_icons(struct bar_app *app);
-
 static void rebuild_running_pills(struct bar_app *app) {
-	if (!app->running_box && !app->draw_apps_flow && !app->dock_pins_box) return;
+	if (!app->running_box && !app->draw_apps_flow) return;
 	GString *sig = g_string_new("");
 	if (app->pending_wins) {
 		for (guint i = 0; i < app->pending_wins->len; i++) {
@@ -3344,7 +3627,7 @@ static void rebuild_running_pills(struct bar_app *app) {
 				gtk_button_set_child(GTK_BUTTON(btn),
 					make_app_icon_widget(app, w->app_id, w->title, 34));
 				g_object_set_data_full(G_OBJECT(btn), "win-id", g_strdup(w->id), g_free);
-				g_signal_connect(btn, "clicked", G_CALLBACK(on_dock_app_clicked), app);
+				g_signal_connect(btn, "clicked", G_CALLBACK(on_draw_app_clicked), app);
 				gtk_overlay_set_child(GTK_OVERLAY(ov), btn);
 
 				GtkWidget *xbtn = gtk_button_new_with_label("×");
@@ -3358,9 +3641,6 @@ static void rebuild_running_pills(struct bar_app *app) {
 				gtk_flow_box_append(GTK_FLOW_BOX(app->draw_apps_flow), ov);
 			}
 		}
-	}
-	if (app->dock_pins_box && app->dock_enabled) {
-		rebuild_dock_icons(app);
 	}
 }
 
@@ -3642,8 +3922,37 @@ static gboolean on_island_key_pressed(GtkEventControllerKey *ctrl,
 			hide_wifi_pw_panel(app);
 			return TRUE;
 		}
+		if (app && app->island_page == ISLAND_NOTIFY && app->shown_notif_id) {
+			notifications_dismiss_current(app);
+			return TRUE;
+		}
+		if (app && app->island_page == ISLAND_DEVICE && app->device_event_active) {
+			device_event_dismiss_current(app);
+			return TRUE;
+		}
+		if (app && app->island_page == ISLAND_CALL && call_card_visible(app)) {
+			call_dismiss_card(app);
+			return TRUE;
+		}
 		hide_island(app);
 		return TRUE;
+	}
+	if (app && app->bar_style == 1 && app->island_pinned &&
+			(app->island_phase == ANIM_OPEN || app->island_phase == ANIM_OPENING)) {
+		GtkWidget *focus = app->island_win
+			? gtk_root_get_focus(GTK_ROOT(app->island_win)) : NULL;
+		if (focus && GTK_IS_EDITABLE(focus)) return FALSE;
+		if (keyval == GDK_KEY_space || keyval == GDK_KEY_KP_Space) {
+			if (focus && GTK_IS_BUTTON(focus)) return FALSE;
+			on_media_playpause_clicked(NULL, app);
+			return TRUE;
+		} else if (keyval == GDK_KEY_Left) {
+			on_media_prev_clicked(NULL, app);
+			return TRUE;
+		} else if (keyval == GDK_KEY_Right) {
+			on_media_next_clicked(NULL, app);
+			return TRUE;
+		}
 	}
 	return FALSE;
 }
@@ -3807,19 +4116,14 @@ static void set_wifi_status_msg(struct bar_app *app, const char *msg) {
 	}
 }
 
-static void resize_island_for_wifi_pw(struct bar_app *app, bool expanded) {
-	if (!app || app->island_page != ISLAND_NETWORK) return;
-	if (app->island_phase == ANIM_HIDDEN || app->island_phase == ANIM_CLOSING) return;
-	double target_h = expanded ? 430.0 : 335.0;
-	if (fabs(app->isl_th - target_h) < 0.5) return;
-	app->isl_th = target_h;
-	app->isl_ch = target_h;
-	tiny_morph_bin_invalidate_cache(app->island_card, false);
-	if (app->isl_tick_id == 0 && app->island_win) {
-		GdkFrameClock *fc = gtk_widget_get_frame_clock(app->island_win);
-		app->isl_last_us = fc ? gdk_frame_clock_get_frame_time(fc) : 0;
-		app->isl_tick_id = gtk_widget_add_tick_callback(
-			app->island_win, on_island_tick, app, NULL);
+static void set_wifi_pw_msg(struct bar_app *app, const char *msg) {
+	if (!app || !app->net_wifi_pw_msg) return;
+	if (msg && msg[0]) {
+		gtk_label_set_text(GTK_LABEL(app->net_wifi_pw_msg), msg);
+		gtk_widget_set_visible(app->net_wifi_pw_msg, TRUE);
+	} else {
+		gtk_label_set_text(GTK_LABEL(app->net_wifi_pw_msg), "");
+		gtk_widget_set_visible(app->net_wifi_pw_msg, FALSE);
 	}
 }
 
@@ -3832,15 +4136,15 @@ static void hide_wifi_pw_panel(struct bar_app *app) {
 	if (app->net_wifi_pw_btn) {
 		gtk_widget_set_sensitive(app->net_wifi_pw_btn, TRUE);
 	}
-	if (app->net_wifi_pw_box && gtk_widget_get_visible(app->net_wifi_pw_box)) {
-		gtk_widget_set_visible(app->net_wifi_pw_box, FALSE);
-		resize_island_for_wifi_pw(app, false);
-	}
+	set_wifi_pw_msg(app, "");
+	if (app->net_wifi_pw_scrim) gtk_widget_set_visible(app->net_wifi_pw_scrim, FALSE);
+	if (app->net_wifi_pw_box) gtk_widget_set_visible(app->net_wifi_pw_box, FALSE);
 }
 
 static void show_wifi_pw_panel(struct bar_app *app, const char *ssid) {
 	if (!app || !app->net_wifi_pw_box || !ssid || !ssid[0]) return;
 	snprintf(app->wifi_pending_ssid, sizeof(app->wifi_pending_ssid), "%s", ssid);
+	set_wifi_status_msg(app, "");
 	if (app->net_wifi_pw_title) {
 		char title[192];
 		snprintf(title, sizeof(title), "%s %s", TR("连接至", "Join"), ssid);
@@ -3852,8 +4156,9 @@ static void show_wifi_pw_panel(struct bar_app *app, const char *ssid) {
 	if (app->net_wifi_pw_btn) {
 		gtk_widget_set_sensitive(app->net_wifi_pw_btn, TRUE);
 	}
+	set_wifi_pw_msg(app, "");
+	if (app->net_wifi_pw_scrim) gtk_widget_set_visible(app->net_wifi_pw_scrim, TRUE);
 	gtk_widget_set_visible(app->net_wifi_pw_box, TRUE);
-	resize_island_for_wifi_pw(app, true);
 	if (app->island_win) gtk_window_present(GTK_WINDOW(app->island_win));
 	if (app->net_wifi_pw_entry) gtk_widget_grab_focus(app->net_wifi_pw_entry);
 }
@@ -3901,7 +4206,6 @@ static void on_wifi_action_done(GObject *src, GAsyncResult *res, gpointer user_d
 			strstr(err, "password") != NULL));
 
 	if (need_pw) {
-		set_wifi_status_msg(app, TR("请输入密码以连接", "Enter password to connect"));
 		show_wifi_pw_panel(app, ctx->ssid);
 	} else if (status == 0) {
 		hide_wifi_pw_panel(app);
@@ -3920,8 +4224,10 @@ static void on_wifi_action_done(GObject *src, GAsyncResult *res, gpointer user_d
 		bool bad_pw = (strstr(out, "Secrets") != NULL || strstr(err, "Secrets") != NULL ||
 			strstr(out, "802-11-wireless-security") != NULL ||
 			strstr(err, "802-11-wireless-security") != NULL);
+		char errmsg[220] = {0};
 		if (bad_pw && ctx->used_password) {
-			set_wifi_status_msg(app, TR("密码错误或认证失败，请重试", "Wrong password, please retry"));
+			snprintf(errmsg, sizeof(errmsg), "%s",
+				TR("密码错误或认证失败，请重试", "Wrong password, please retry"));
 		} else {
 			const char *raw = (err[0]) ? err : out;
 			char clean[160] = {0};
@@ -3929,13 +4235,18 @@ static void on_wifi_action_done(GObject *src, GAsyncResult *res, gpointer user_d
 			char *nl = strchr(clean, '\n');
 			if (nl) *nl = '\0';
 			g_strstrip(clean);
-			char msg[220];
 			if (clean[0]) {
-				snprintf(msg, sizeof(msg), "%s: %.120s", TR("连接失败", "Failed"), clean);
+				snprintf(errmsg, sizeof(errmsg), "%s: %.120s", TR("连接失败", "Failed"), clean);
 			} else {
-				snprintf(msg, sizeof(msg), "%s", TR("连接失败，请检查信号或密码", "Connection failed"));
+				snprintf(errmsg, sizeof(errmsg), "%s",
+					TR("连接失败，请检查信号或密码", "Connection failed"));
 			}
-			set_wifi_status_msg(app, msg);
+		}
+		if (app->net_wifi_pw_box && gtk_widget_get_visible(app->net_wifi_pw_box)) {
+			set_wifi_pw_msg(app, errmsg);
+			set_wifi_status_msg(app, "");
+		} else {
+			set_wifi_status_msg(app, errmsg);
 		}
 		if (ctx->used_password && app->net_wifi_pw_entry) {
 			gtk_editable_select_region(GTK_EDITABLE(app->net_wifi_pw_entry), 0, -1);
@@ -4007,7 +4318,8 @@ static void on_wifi_pw_submit(GtkWidget *w, gpointer user_data) {
 	if (!app || !app->wifi_pending_ssid[0] || !app->net_wifi_pw_entry) return;
 	const char *pw = gtk_editable_get_text(GTK_EDITABLE(app->net_wifi_pw_entry));
 	if (!pw || !pw[0]) {
-		set_wifi_status_msg(app, TR("密码不能为空", "Password cannot be empty"));
+		const char *msg = TR("密码不能为空", "Password cannot be empty");
+		set_wifi_pw_msg(app, msg);
 		gtk_widget_grab_focus(app->net_wifi_pw_entry);
 		return;
 	}
@@ -4163,6 +4475,9 @@ static void on_wifi_switch_toggled(GObject *obj, GParamSpec *pspec, gpointer use
 	struct bar_app *app = user_data;
 	if (app->net_sw_updating) return;
 	bool active = gtk_switch_get_active(GTK_SWITCH(obj));
+	if (!active) hide_wifi_pw_panel(app);
+	set_wifi_status_msg(app, active ? TR("正在开启 Wi-Fi…", "Enabling Wi-Fi…")
+		: TR("正在关闭 Wi-Fi…", "Disabling Wi-Fi…"));
 	const char *const argv[] = {"nmcli", "radio", "wifi", active ? "on" : "off", NULL};
 	run_fire_and_forget(argv);
 	refresh_network_bt_page(app, active);
@@ -4173,7 +4488,6 @@ static void on_bt_switch_toggled(GObject *obj, GParamSpec *pspec, gpointer user_
 	struct bar_app *app = user_data;
 	if (app->bt_sw_updating) return;
 	bool active = gtk_switch_get_active(GTK_SWITCH(obj));
-	app->bt_connected = active;
 	if (app->bt_btn) {
 		gtk_widget_remove_css_class(app->bt_btn, "sb-pill-dim");
 	}
@@ -4196,6 +4510,19 @@ static void clear_box_children(GtkWidget *box) {
 	}
 }
 
+
+
+/* --------------------------------------------------------------------------
+ * Reference-style Wi-Fi / Bluetooth state refresh
+ * -------------------------------------------------------------------------- */
+static void conn_add_empty(struct bar_app *app, GtkWidget *list,
+		const char *icon, const char *title, const char *detail) {
+	if (!app || !list) return;
+	GtkWidget *empty = conn_make_empty(icon, title, detail);
+	gtk_widget_set_vexpand(empty, TRUE);
+	gtk_box_append(GTK_BOX(list), empty);
+}
+
 static void on_net_bt_detail_done(GObject *src, GAsyncResult *res, gpointer user_data) {
 	struct bar_app *app = user_data;
 	app->detail_busy = false;
@@ -4206,133 +4533,267 @@ static void on_net_bt_detail_done(GObject *src, GAsyncResult *res, gpointer user
 	}
 
 	char **sections = g_strsplit(out, "---SEC---\n", 5);
+	bool eth_up = false;
+	char eth_detail[192] = {0};
+	char wdev[64] = {0};
+	char wradio[32] = {0};
+	char wssid[128] = {0};
+	char wip[64] = {0};
+
 	if (sections[0]) {
-		char **lines = g_strsplit(sections[0], "\n", 4);
-		const char *iface_ip = (lines[0] && lines[0][0]) ? lines[0] : "--|--";
-		char **parts = g_strsplit(iface_ip, "|", 2);
-		if (app->net_status_lbl && parts[0]) {
-			gtk_label_set_text(GTK_LABEL(app->net_status_lbl), parts[0]);
-		}
-		if (app->net_detail_lbl) {
-			gtk_label_set_text(GTK_LABEL(app->net_detail_lbl),
-				(parts[0] && parts[1] && parts[1][0]) ? parts[1] : "--");
-		}
-		g_strfreev(parts);
-
-		if (lines[0] && lines[1]) {
-			bool wifi_on = (strstr(lines[1], "enabled") != NULL);
-			if (app->net_wifi_sw) {
-				app->net_sw_updating = true;
-				gtk_switch_set_active(GTK_SWITCH(app->net_wifi_sw), wifi_on);
-				app->net_sw_updating = false;
-			}
-			if (app->net_wifi_detail_lbl) {
-				gtk_label_set_text(GTK_LABEL(app->net_wifi_detail_lbl),
-					wifi_on ? TR("已开启", "Enabled") : TR("已关闭", "Disabled"));
-			}
-		}
-		g_strfreev(lines);
-	}
-
-	if (sections[0] && sections[1] && app->net_wifi_list) {
-		clear_box_children(app->net_wifi_list);
-		char **lines = g_strsplit(sections[1], "\n", 36);
-		char seen_ssids[12][128];
-		int added = 0;
-		for (int i = 0; lines[i] != NULL && added < 12; i++) {
-			if (!lines[i][0]) continue;
-			/* Parse nmcli -t fields (IN-USE:SSID:SIGNAL:SECURITY) respecting \: escapes */
-			char f[4][128];
-			memset(f, 0, sizeof(f));
-			int fi = 0, pos = 0;
-			for (const char *p = lines[i]; *p && fi < 4; p++) {
-				if (*p == '\\' && p[1] != '\0') {
-					p++;
-					if (pos < 127) f[fi][pos++] = *p;
-				} else if (*p == ':' && fi < 3) {
-					f[fi][pos] = '\0';
-					fi++;
-					pos = 0;
-				} else {
-					if (pos < 127) f[fi][pos++] = *p;
+		char **lines = g_strsplit(sections[0], "\n", 16);
+		for (int i = 0; lines[i] != NULL; i++) {
+			char *line = lines[i];
+			if (g_str_has_prefix(line, "ETH=")) {
+				char *val = line + 4;
+				char *bar = strchr(val, '|');
+				if (bar) {
+					*bar = '\0';
+					const char *dev = val;
+					const char *ip = bar + 1;
+					if (dev[0]) {
+						eth_up = true;
+						bool has_ip = (ip && ip[0] && strcmp(ip, "--") != 0);
+						snprintf(eth_detail, sizeof(eth_detail), "%s%s%s",
+							dev, has_ip ? " · " : "", has_ip ? ip : "");
+					}
+				}
+			} else if (g_str_has_prefix(line, "WDEV=")) {
+				g_strlcpy(wdev, line + 5, sizeof(wdev));
+			} else if (g_str_has_prefix(line, "WRADIO=")) {
+				g_strlcpy(wradio, line + 7, sizeof(wradio));
+			} else if (g_str_has_prefix(line, "WNET=")) {
+				char *val = line + 5;
+				char *bar = strchr(val, '|');
+				if (bar) {
+					*bar = '\0';
+					g_strlcpy(wssid, val, sizeof(wssid));
+					g_strlcpy(wip, bar + 1, sizeof(wip));
 				}
 			}
-			f[fi < 4 ? fi : 3][pos < 128 ? pos : 127] = '\0';
-			const char *ssid = f[1];
-			if (!ssid[0]) continue;
-			bool dup = false;
-			for (int k = 0; k < added; k++) {
-				if (strcmp(seen_ssids[k], ssid) == 0) { dup = true; break; }
-			}
-			if (dup) continue;
-			snprintf(seen_ssids[added], sizeof(seen_ssids[added]), "%s", ssid);
-
-			bool in_use = (strcmp(f[0], "*") == 0);
-			const char *sig = f[2][0] ? f[2] : "--";
-			bool secured = (f[3][0] != '\0' && strcmp(f[3], "--") != 0);
-			if (in_use) {
-				g_strlcpy(app->wifi_ssid_cur, ssid, sizeof(app->wifi_ssid_cur));
-				app->wifi_sig = atoi(sig);
-				g_strlcpy(app->wifi_sec, secured ? (f[3][0] ? f[3] : "WPA2") : TR("开放", "Open"), sizeof(app->wifi_sec));
-				if (app->conn_wifi_hub_area) gtk_widget_queue_draw(app->conn_wifi_hub_area);
-			}
-
-			GtkWidget *row = gtk_button_new();
-			gtk_widget_add_css_class(row, "di-row-btn");
-			if (in_use) gtk_widget_add_css_class(row, "di-row-active");
-			gtk_widget_set_cursor_from_name(row, "pointer");
-
-			GtkWidget *rbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-			char left_txt[160];
-			snprintf(left_txt, sizeof(left_txt), "%s%s", in_use ? "● " : "", ssid);
-			GtkWidget *name_lbl = gtk_label_new(left_txt);
-			gtk_widget_set_hexpand(name_lbl, TRUE);
-			gtk_widget_set_halign(name_lbl, GTK_ALIGN_START);
-			gtk_label_set_ellipsize(GTK_LABEL(name_lbl), PANGO_ELLIPSIZE_END);
-
-			char right_txt[160];
-			snprintf(right_txt, sizeof(right_txt), "%s%.16s%%", secured ? "🔒 " : "", sig);
-			GtkWidget *sig_lbl = gtk_label_new(right_txt);
-			gtk_widget_set_halign(sig_lbl, GTK_ALIGN_END);
-
-			gtk_box_append(GTK_BOX(rbox), name_lbl);
-			gtk_box_append(GTK_BOX(rbox), sig_lbl);
-			gtk_button_set_child(GTK_BUTTON(row), rbox);
-
-			g_object_set_data_full(G_OBJECT(row), "ssid", g_strdup(ssid), g_free);
-			g_object_set_data(G_OBJECT(row), "wifi-in-use", GINT_TO_POINTER(in_use ? 1 : 0));
-			g_object_set_data(G_OBJECT(row), "wifi-sec", GINT_TO_POINTER(secured ? 1 : 0));
-			g_signal_connect(row, "clicked", G_CALLBACK(on_wifi_ssid_clicked), app);
-			gtk_box_append(GTK_BOX(app->net_wifi_list), row);
-			added++;
-		}
-		if (added == 0) {
-			GtkWidget *empty = gtk_label_new("—");
-			gtk_widget_add_css_class(empty, "di-subtitle");
-			gtk_box_append(GTK_BOX(app->net_wifi_list), empty);
+			g_strstrip(line);
 		}
 		g_strfreev(lines);
 	}
 
-	if (sections[0] && sections[1] && sections[2]) {
-		char **lines = g_strsplit(sections[2], "\n", 32);
-		bool powered = (lines[0] && strstr(lines[0], "yes") != NULL);
-		if (app->bt_sw) {
-			app->bt_sw_updating = true;
-			gtk_switch_set_active(GTK_SWITCH(app->bt_sw), powered);
-			app->bt_sw_updating = false;
+	app->net_wifi_available = (wdev[0] != '\0');
+	app->net_wifi_radio_on = (strstr(wradio, "enabled") != NULL);
+	bool wifi_connected = (wssid[0] != '\0');
+
+	if (app->net_eth_detail) {
+		gtk_label_set_text(GTK_LABEL(app->net_eth_detail), eth_up ? eth_detail : "—");
+	}
+	if (app->net_eth_section) gtk_widget_set_visible(app->net_eth_section, eth_up);
+
+	char wifi_detail[320];
+	if (!app->net_wifi_available) {
+		snprintf(wifi_detail, sizeof(wifi_detail), "%s",
+			TR("未检测到无线网卡", "No Wi-Fi adapter detected"));
+	} else if (!app->net_wifi_radio_on) {
+		snprintf(wifi_detail, sizeof(wifi_detail), "%s",
+			TR("已关闭 · 打开右侧开关以扫描网络", "Off · turn on the switch to scan"));
+	} else if (wifi_connected) {
+		bool has_ip = (wip[0] && strcmp(wip, "--") != 0);
+		snprintf(wifi_detail, sizeof(wifi_detail), "%s %s%s%s",
+			TR("已连接", "Connected to"), wssid, has_ip ? " · " : "",
+			has_ip ? wip : "");
+	} else {
+		snprintf(wifi_detail, sizeof(wifi_detail), "%s",
+			TR("已开启，未连接", "On, not connected"));
+	}
+	if (app->net_wifi_detail_lbl) {
+		gtk_label_set_text(GTK_LABEL(app->net_wifi_detail_lbl), wifi_detail);
+		gtk_widget_set_tooltip_text(app->net_wifi_detail_lbl, wifi_detail);
+	}
+	if (app->net_wifi_sw) {
+		app->net_sw_updating = true;
+		gtk_widget_set_sensitive(app->net_wifi_sw, app->net_wifi_available);
+		gtk_switch_set_active(GTK_SWITCH(app->net_wifi_sw),
+			app->net_wifi_available && app->net_wifi_radio_on);
+		app->net_sw_updating = false;
+	}
+	if (app->net_wifi_scan_btn) {
+		gtk_widget_set_sensitive(app->net_wifi_scan_btn,
+			app->net_wifi_available && app->net_wifi_radio_on);
+	}
+
+	if (wifi_connected) {
+		if (app->wifi_lbl) gtk_label_set_text(GTK_LABEL(app->wifi_lbl), wssid);
+		g_strlcpy(app->wifi_ssid_cur, wssid, sizeof(app->wifi_ssid_cur));
+	} else {
+		app->wifi_ssid_cur[0] = '\0';
+		if (app->wifi_lbl) update_network_fallback(app);
+	}
+
+	/* --- Wi-Fi network list ------------------------------------------------ */
+	if (app->net_wifi_list) {
+		clear_box_children(app->net_wifi_list);
+		int added = 0;
+		if (!app->net_wifi_available) {
+			conn_add_empty(app, app->net_wifi_list, "󰤭",
+				TR("未检测到无线网卡", "No Wi-Fi adapter"),
+				TR("当前设备没有可用的 Wi-Fi 适配器；有线网络仍可正常使用。",
+				   "This device has no Wi-Fi adapter. Wired networking still works."));
+			if (app->net_wifi_count_lbl) {
+				gtk_label_set_text(GTK_LABEL(app->net_wifi_count_lbl),
+					TR("可用网络", "Available networks"));
+			}
+		} else if (!app->net_wifi_radio_on) {
+			conn_add_empty(app, app->net_wifi_list, "󰤮",
+				TR("Wi-Fi 已关闭", "Wi-Fi is off"),
+				TR("打开上方开关即可扫描附近的无线网络。",
+				   "Turn the switch on to scan for nearby networks."));
+			if (app->net_wifi_count_lbl) {
+				gtk_label_set_text(GTK_LABEL(app->net_wifi_count_lbl),
+					TR("可用网络", "Available networks"));
+			}
+		} else if (sections[1]) {
+			char **lines = g_strsplit(sections[1], "\n", 36);
+			char seen_ssids[12][128];
+			for (int i = 0; lines[i] != NULL && added < 12; i++) {
+				if (!lines[i][0]) continue;
+				char f[4][128];
+				memset(f, 0, sizeof(f));
+				int fi = 0, pos = 0;
+				for (const char *p = lines[i]; *p && fi < 4; p++) {
+					if (*p == '\\' && p[1] != '\0') {
+						p++;
+						if (pos < 127) f[fi][pos++] = *p;
+					} else if (*p == ':' && fi < 3) {
+						f[fi][pos] = '\0';
+						fi++;
+						pos = 0;
+					} else {
+						if (pos < 127) f[fi][pos++] = *p;
+					}
+				}
+				f[fi < 4 ? fi : 3][pos < 128 ? pos : 127] = '\0';
+				const char *ssid = f[1];
+				if (!ssid[0]) continue;
+				bool dup = false;
+				for (int k = 0; k < added; k++) {
+					if (strcmp(seen_ssids[k], ssid) == 0) { dup = true; break; }
+				}
+				if (dup) continue;
+				snprintf(seen_ssids[added], sizeof(seen_ssids[added]), "%s", ssid);
+
+				bool in_use = (strcmp(f[0], "*") == 0);
+				bool secured = (f[3][0] != '\0' && strcmp(f[3], "--") != 0);
+				int sig_v = atoi(f[2][0] ? f[2] : "0");
+				const char *sig_ico = (sig_v >= 75) ? "󰤨" :
+					(sig_v >= 50 ? "󰤥" : (sig_v >= 25 ? "󰤢" : "󰤟"));
+
+				GtkWidget *row = gtk_button_new();
+				gtk_widget_add_css_class(row, "conn-net-row");
+				if (in_use) gtk_widget_add_css_class(row, "conn-net-row-active");
+				gtk_widget_set_focus_on_click(row, FALSE);
+				gtk_widget_set_cursor_from_name(row, "pointer");
+
+				GtkWidget *inner = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+				gtk_widget_set_hexpand(inner, TRUE);
+				gtk_widget_set_margin_start(inner, 14);
+				gtk_widget_set_margin_end(inner, 14);
+				gtk_widget_set_margin_top(inner, 10);
+				gtk_widget_set_margin_bottom(inner, 10);
+
+				gtk_box_append(GTK_BOX(inner),
+					ref_icon_tile(sig_ico, "conn-net-icon", 34));
+
+				GtkWidget *texts = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+				gtk_widget_set_hexpand(texts, TRUE);
+				gtk_widget_set_valign(texts, GTK_ALIGN_CENTER);
+				GtkWidget *name_lbl = gtk_label_new(ssid);
+				gtk_widget_add_css_class(name_lbl, "conn-net-name");
+				gtk_widget_set_halign(name_lbl, GTK_ALIGN_START);
+				gtk_label_set_ellipsize(GTK_LABEL(name_lbl), PANGO_ELLIPSIZE_END);
+				gtk_box_append(GTK_BOX(texts), name_lbl);
+
+				char meta[220];
+				const char *sec_txt = secured ? (f[3][0] ? f[3] : "WPA2")
+					: TR("开放网络", "Open network");
+				if (in_use) {
+					snprintf(meta, sizeof(meta), "%s · %s · %s %d%%",
+						TR("已连接", "Connected"), sec_txt, TR("信号", "Signal"), sig_v);
+				} else {
+					snprintf(meta, sizeof(meta), "%s · %s %d%%", sec_txt,
+						TR("信号", "Signal"), sig_v);
+				}
+				GtkWidget *meta_lbl = gtk_label_new(meta);
+				gtk_widget_add_css_class(meta_lbl, "conn-net-meta");
+				gtk_widget_set_halign(meta_lbl, GTK_ALIGN_START);
+				gtk_label_set_ellipsize(GTK_LABEL(meta_lbl), PANGO_ELLIPSIZE_END);
+				gtk_box_append(GTK_BOX(texts), meta_lbl);
+				gtk_box_append(GTK_BOX(inner), texts);
+
+				if (in_use) gtk_box_append(GTK_BOX(inner), conn_make_badge(TR("已连接", "Connected")));
+				if (secured) {
+					GtkWidget *lock = gtk_label_new("󰌾");
+					gtk_widget_add_css_class(lock, "conn-net-signal");
+					gtk_widget_set_valign(lock, GTK_ALIGN_CENTER);
+					gtk_box_append(GTK_BOX(inner), lock);
+				}
+				gtk_button_set_child(GTK_BUTTON(row), inner);
+
+				g_object_set_data_full(G_OBJECT(row), "ssid", g_strdup(ssid), g_free);
+				g_object_set_data(G_OBJECT(row), "wifi-in-use", GINT_TO_POINTER(in_use ? 1 : 0));
+				g_object_set_data(G_OBJECT(row), "wifi-sec", GINT_TO_POINTER(secured ? 1 : 0));
+				gtk_widget_set_tooltip_text(row,
+					in_use ? TR("点击断开此网络", "Click to disconnect") :
+					(secured ? TR("点击连接（可能需要密码）", "Click to connect (password may be required)")
+					         : TR("点击连接", "Click to connect")));
+				g_signal_connect(row, "clicked", G_CALLBACK(on_wifi_ssid_clicked), app);
+				gtk_box_append(GTK_BOX(app->net_wifi_list), row);
+				added++;
+			}
+			g_strfreev(lines);
+			if (added == 0) {
+				conn_add_empty(app, app->net_wifi_list, "󰤯",
+					TR("未发现网络", "No networks found"),
+					TR("点击右上角扫描按钮重新搜索。", "Tap the scan button to search again."));
+			}
+			if (app->net_wifi_count_lbl) {
+				char cnt[64];
+				snprintf(cnt, sizeof(cnt), "%s · %d", TR("可用网络", "Available networks"), added);
+				gtk_label_set_text(GTK_LABEL(app->net_wifi_count_lbl), cnt);
+			}
 		}
-		if (app->bt_detail_lbl) {
-			gtk_label_set_text(GTK_LABEL(app->bt_detail_lbl),
-				powered ? TR("已开启", "Enabled") : TR("已关闭", "Disabled"));
+	}
+
+	/* --- Bluetooth --------------------------------------------------------- */
+	bool bt_available = false;
+	bool bt_on = false;
+	if (sections[2]) {
+		char **lines = g_strsplit(sections[2], "\n", 8);
+		for (int i = 0; lines[i] != NULL; i++) {
+			if (g_str_has_prefix(lines[i], "BPWR=")) {
+				bt_on = (strstr(lines[i] + 5, "yes") != NULL);
+			} else if (g_str_has_prefix(lines[i], "BDEV=")) {
+				bt_available = (atoi(lines[i] + 5) > 0);
+			}
 		}
-		app->bt_connected = powered;
-		if (app->conn_bt_hub_area) gtk_widget_queue_draw(app->conn_bt_hub_area);
-		if (app->bt_btn) {
-			gtk_widget_remove_css_class(app->bt_btn, "sb-pill-dim");
-		}
-		if (app->bt_list) {
-			clear_box_children(app->bt_list);
+		g_strfreev(lines);
+	}
+	if (app->bt_sw) {
+		app->bt_sw_updating = true;
+		gtk_widget_set_sensitive(app->bt_sw, bt_available);
+		gtk_switch_set_active(GTK_SWITCH(app->bt_sw), bt_available && bt_on);
+		app->bt_sw_updating = false;
+	}
+	app->bt_dev_cur[0] = '\0';
+	app->bt_mac[0] = '\0';
+	if (app->bt_list) {
+		clear_box_children(app->bt_list);
+		if (!bt_available) {
+			conn_add_empty(app, app->bt_list, "󰂲",
+				TR("未检测到蓝牙控制器", "No Bluetooth controller"),
+				TR("当前设备没有可用的蓝牙适配器。", "This device has no Bluetooth adapter."));
+		} else if (!bt_on) {
+			conn_add_empty(app, app->bt_list, "󰂲",
+				TR("蓝牙已关闭", "Bluetooth is off"),
+				TR("打开上方开关即可扫描附近的蓝牙设备。",
+				   "Turn the switch on to scan for nearby devices."));
+		} else if (sections[3]) {
+			char **lines = g_strsplit(sections[3], "\n", 32);
 			struct bt_row_item {
 				char mac[48];
 				char name[128];
@@ -4340,7 +4801,7 @@ static void on_net_bt_detail_done(GObject *src, GAsyncResult *res, gpointer user
 				bool paired;
 			} items[24];
 			int count = 0;
-			for (int i = 1; lines[i] != NULL && count < 24; i++) {
+			for (int i = 0; lines[i] != NULL && count < 24; i++) {
 				if (!lines[i][0]) continue;
 				char **cols = g_strsplit(lines[i], "|", 4);
 				if (cols[0] && cols[0][0] && cols[1] && cols[2]) {
@@ -4355,7 +4816,8 @@ static void on_net_bt_detail_done(GObject *src, GAsyncResult *res, gpointer user
 						items[count].conn = (strcmp(cols[2], "1") == 0);
 						items[count].paired = (cols[3] && strcmp(cols[3], "1") == 0);
 						if (items[count].conn) {
-							g_strlcpy(app->bt_dev_cur, items[count].name, sizeof(app->bt_dev_cur));
+							g_strlcpy(app->bt_dev_cur, items[count].name,
+								sizeof(app->bt_dev_cur));
 							g_strlcpy(app->bt_mac, items[count].mac, sizeof(app->bt_mac));
 						}
 						count++;
@@ -4363,54 +4825,81 @@ static void on_net_bt_detail_done(GObject *src, GAsyncResult *res, gpointer user
 				}
 				g_strfreev(cols);
 			}
-			/* Render order: connected -> paired -> discovered unpaired */
 			int added = 0;
 			for (int pass = 0; pass < 3; pass++) {
 				for (int i = 0; i < count; i++) {
 					int grp = items[i].conn ? 0 : (items[i].paired ? 1 : 2);
 					if (grp != pass) continue;
 					GtkWidget *row = gtk_button_new();
-					gtk_widget_add_css_class(row, "di-row-btn");
-					if (items[i].conn) gtk_widget_add_css_class(row, "di-row-active");
+					gtk_widget_add_css_class(row, "conn-net-row");
+					gtk_widget_set_focus_on_click(row, FALSE);
 					gtk_widget_set_cursor_from_name(row, "pointer");
-
-					GtkWidget *rbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-					char left_txt[160];
-					snprintf(left_txt, sizeof(left_txt), "%s %s",
-						items[i].conn ? "●" : (items[i].paired ? "○" : "+"),
-						items[i].name);
-					GtkWidget *name_lbl = gtk_label_new(left_txt);
-					gtk_widget_set_hexpand(name_lbl, TRUE);
+					GtkWidget *inner = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+					gtk_widget_set_hexpand(inner, TRUE);
+					gtk_widget_set_margin_start(inner, 14);
+					gtk_widget_set_margin_end(inner, 14);
+					gtk_widget_set_margin_top(inner, 10);
+					gtk_widget_set_margin_bottom(inner, 10);
+					gtk_box_append(GTK_BOX(inner),
+						ref_icon_tile(items[i].conn ? "󰂱" : "󰂯", "conn-net-icon", 34));
+					GtkWidget *texts = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+					gtk_widget_set_hexpand(texts, TRUE);
+					gtk_widget_set_valign(texts, GTK_ALIGN_CENTER);
+					GtkWidget *name_lbl = gtk_label_new(items[i].name);
+					gtk_widget_add_css_class(name_lbl, "conn-net-name");
 					gtk_widget_set_halign(name_lbl, GTK_ALIGN_START);
 					gtk_label_set_ellipsize(GTK_LABEL(name_lbl), PANGO_ELLIPSIZE_END);
-
-					const char *tag = items[i].conn
-						? TR("已连接", "Connected")
-						: (items[i].paired ? TR("已配对", "Paired") : TR("配对", "Pair"));
-					GtkWidget *tag_lbl = gtk_label_new(tag);
-					gtk_widget_set_halign(tag_lbl, GTK_ALIGN_END);
-
-					gtk_box_append(GTK_BOX(rbox), name_lbl);
-					gtk_box_append(GTK_BOX(rbox), tag_lbl);
-					gtk_button_set_child(GTK_BUTTON(row), rbox);
-
+					gtk_box_append(GTK_BOX(texts), name_lbl);
+					const char *tag = items[i].conn ? TR("已连接", "Connected")
+						: (items[i].paired ? TR("已配对", "Paired") : TR("可配对", "Available"));
+					GtkWidget *meta_lbl = gtk_label_new(tag);
+					gtk_widget_add_css_class(meta_lbl, "conn-net-meta");
+					gtk_widget_set_halign(meta_lbl, GTK_ALIGN_START);
+					gtk_box_append(GTK_BOX(texts), meta_lbl);
+					gtk_box_append(GTK_BOX(inner), texts);
+					if (items[i].conn) {
+						gtk_box_append(GTK_BOX(inner),
+							conn_make_badge(TR("已连接", "Connected")));
+					}
+					gtk_button_set_child(GTK_BUTTON(row), inner);
 					g_object_set_data_full(G_OBJECT(row), "bt-mac", g_strdup(items[i].mac), g_free);
 					g_object_set_data_full(G_OBJECT(row), "bt-name", g_strdup(items[i].name), g_free);
-					g_object_set_data(G_OBJECT(row), "bt-conn", GINT_TO_POINTER(items[i].conn ? 1 : 0));
-					g_object_set_data(G_OBJECT(row), "bt-paired", GINT_TO_POINTER(items[i].paired ? 1 : 0));
+					g_object_set_data(G_OBJECT(row), "bt-conn",
+						GINT_TO_POINTER(items[i].conn ? 1 : 0));
+					g_object_set_data(G_OBJECT(row), "bt-paired",
+						GINT_TO_POINTER(items[i].paired ? 1 : 0));
+					gtk_widget_set_tooltip_text(row,
+						items[i].conn ? TR("点击断开连接", "Click to disconnect") :
+						(items[i].paired ? TR("点击连接", "Click to connect")
+						                 : TR("点击配对并连接", "Click to pair and connect")));
 					g_signal_connect(row, "clicked", G_CALLBACK(on_bt_dev_clicked), app);
 					gtk_box_append(GTK_BOX(app->bt_list), row);
 					added++;
 				}
 			}
+			g_strfreev(lines);
 			if (added == 0) {
-				GtkWidget *empty = gtk_label_new(
-					powered ? TR("暂无设备，点击右上角刷新扫描", "No devices, tap refresh to scan") : "—");
-				gtk_widget_add_css_class(empty, "di-subtitle");
-				gtk_box_append(GTK_BOX(app->bt_list), empty);
+				conn_add_empty(app, app->bt_list, "󰂯",
+					TR("附近没有设备", "No devices nearby"),
+					TR("点击右上角扫描按钮搜索蓝牙设备。", "Tap the scan button to search for devices."));
 			}
 		}
-		g_strfreev(lines);
+	}
+	if (app->bt_detail_lbl) {
+		char bt_detail[256];
+		if (!bt_available) {
+			snprintf(bt_detail, sizeof(bt_detail), "%s",
+				TR("未检测到蓝牙控制器", "No Bluetooth controller detected"));
+		} else if (!bt_on) {
+			snprintf(bt_detail, sizeof(bt_detail), "%s", TR("已关闭", "Off"));
+		} else if (app->bt_dev_cur[0]) {
+			snprintf(bt_detail, sizeof(bt_detail), "%s %s",
+				TR("已连接", "Connected to"), app->bt_dev_cur);
+		} else {
+			snprintf(bt_detail, sizeof(bt_detail), "%s",
+				TR("已开启，未连接", "On, not connected"));
+		}
+		gtk_label_set_text(GTK_LABEL(app->bt_detail_lbl), bt_detail);
 	}
 
 	g_strfreev(sections);
@@ -4418,16 +4907,27 @@ static void on_net_bt_detail_done(GObject *src, GAsyncResult *res, gpointer user
 }
 
 static void refresh_network_bt_page(struct bar_app *app, bool rescan_wifi) {
-	if (app->detail_busy) return;
+	if (!app || app->detail_busy) return;
+	if (app->net_wifi_count_lbl) {
+		gtk_label_set_text(GTK_LABEL(app->net_wifi_count_lbl),
+			TR("正在扫描…", "Scanning…"));
+	}
 	const char *cmd = rescan_wifi
-		? "dev=$(nmcli -t -f DEVICE,TYPE,STATE dev 2>/dev/null | awk -F: '$2==\"ethernet\"&&$3==\"connected\"{print $1; exit}'); "
-		  "ip=$([ -n \"$dev\" ] && ip -4 -o addr show dev \"$dev\" 2>/dev/null | awk '{print $4; exit}' || true); "
-		  "printf '%s|%s\\n' \"${dev:-" "}\" \"${ip:---}\"; "
-		  "nmcli radio wifi 2>/dev/null || echo disabled; "
+		? "eth=$(LC_ALL=C nmcli -t -f DEVICE,TYPE,STATE dev 2>/dev/null | awk -F: '$2==\"ethernet\"&&$3==\"connected\"{print $1; exit}'); "
+		  "eth_ip=$([ -n \"$eth\" ] && ip -4 -o addr show dev \"$eth\" 2>/dev/null | awk '{print $4; exit}' || true); "
+		  "wdev=$(LC_ALL=C nmcli -t -f DEVICE,TYPE dev 2>/dev/null | awk -F: '$2==\"wifi\"{print $1; exit}'); "
+		  "wip=$([ -n \"$wdev\" ] && ip -4 -o addr show dev \"$wdev\" 2>/dev/null | awk '{print $4; exit}' || true); "
+		  "wssid=$(LC_ALL=C nmcli -t -f ACTIVE,SSID dev wifi 2>/dev/null | sed -n 's/^yes://p' | head -n1); "
+		  "printf 'ETH=%s|%s\\n' \"${eth:-}\" \"${eth_ip:---}\"; "
+		  "printf 'WDEV=%s\\n' \"${wdev:-}\"; "
+		  "printf 'WRADIO=%s\\n' \"$(LC_ALL=C nmcli radio wifi 2>/dev/null || echo disabled)\"; "
+		  "printf 'WNET=%s|%s\\n' \"${wssid:-}\" \"${wip:---}\"; "
 		  "echo '---SEC---'; "
 		  "LC_ALL=C nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY dev wifi list --rescan yes 2>/dev/null | head -n 30; "
 		  "echo '---SEC---'; "
-		  "LC_ALL=C bluetoothctl show 2>/dev/null | awk '/Powered:/{print $2; f=1; exit} END{if(!f) print \"no\"}'; "
+		  "printf 'BPWR=%s\\n' \"$(LC_ALL=C bluetoothctl show 2>/dev/null | awk '/Powered:/{print $2; f=1; exit} END{if(!f) print \"no\"}')\"; "
+		  "printf 'BDEV=%s\\n' \"$(LC_ALL=C bluetoothctl list 2>/dev/null | grep -c . || true)\"; "
+		  "echo '---SEC---'; "
 		  "LC_ALL=C bluetoothctl devices 2>/dev/null | while read -r _ mac name; do "
 		  "  [ -n \"$mac\" ] || continue; "
 		  "  info=$(LC_ALL=C bluetoothctl info \"$mac\" 2>/dev/null); "
@@ -4435,14 +4935,21 @@ static void refresh_network_bt_page(struct bar_app *app, bool rescan_wifi) {
 		  "  p=$(printf '%s\\n' \"$info\" | grep -q 'Paired: yes' && echo 1 || echo 0); "
 		  "  printf '%s|%s|%s|%s\\n' \"$mac\" \"${name:-$mac}\" \"$c\" \"$p\"; "
 		  "done"
-		: "dev=$(nmcli -t -f DEVICE,TYPE,STATE dev 2>/dev/null | awk -F: '$2==\"ethernet\"&&$3==\"connected\"{print $1; exit}'); "
-		  "ip=$([ -n \"$dev\" ] && ip -4 -o addr show dev \"$dev\" 2>/dev/null | awk '{print $4; exit}' || true); "
-		  "printf '%s|%s\\n' \"${dev:-" "}\" \"${ip:---}\"; "
-		  "nmcli radio wifi 2>/dev/null || echo disabled; "
+		: "eth=$(LC_ALL=C nmcli -t -f DEVICE,TYPE,STATE dev 2>/dev/null | awk -F: '$2==\"ethernet\"&&$3==\"connected\"{print $1; exit}'); "
+		  "eth_ip=$([ -n \"$eth\" ] && ip -4 -o addr show dev \"$eth\" 2>/dev/null | awk '{print $4; exit}' || true); "
+		  "wdev=$(LC_ALL=C nmcli -t -f DEVICE,TYPE dev 2>/dev/null | awk -F: '$2==\"wifi\"{print $1; exit}'); "
+		  "wip=$([ -n \"$wdev\" ] && ip -4 -o addr show dev \"$wdev\" 2>/dev/null | awk '{print $4; exit}' || true); "
+		  "wssid=$(LC_ALL=C nmcli -t -f ACTIVE,SSID dev wifi 2>/dev/null | sed -n 's/^yes://p' | head -n1); "
+		  "printf 'ETH=%s|%s\\n' \"${eth:-}\" \"${eth_ip:---}\"; "
+		  "printf 'WDEV=%s\\n' \"${wdev:-}\"; "
+		  "printf 'WRADIO=%s\\n' \"$(LC_ALL=C nmcli radio wifi 2>/dev/null || echo disabled)\"; "
+		  "printf 'WNET=%s|%s\\n' \"${wssid:-}\" \"${wip:---}\"; "
 		  "echo '---SEC---'; "
 		  "LC_ALL=C nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY dev wifi list --rescan no 2>/dev/null | head -n 30; "
 		  "echo '---SEC---'; "
-		  "LC_ALL=C bluetoothctl show 2>/dev/null | awk '/Powered:/{print $2; f=1; exit} END{if(!f) print \"no\"}'; "
+		  "printf 'BPWR=%s\\n' \"$(LC_ALL=C bluetoothctl show 2>/dev/null | awk '/Powered:/{print $2; f=1; exit} END{if(!f) print \"no\"}')\"; "
+		  "printf 'BDEV=%s\\n' \"$(LC_ALL=C bluetoothctl list 2>/dev/null | grep -c . || true)\"; "
+		  "echo '---SEC---'; "
 		  "LC_ALL=C bluetoothctl devices 2>/dev/null | while read -r _ mac name; do "
 		  "  [ -n \"$mac\" ] || continue; "
 		  "  info=$(LC_ALL=C bluetoothctl info \"$mac\" 2>/dev/null); "
@@ -4626,6 +5133,7 @@ static void on_media_playpause_clicked(GtkButton *btn, gpointer user_data) {
 		if (app->media_img) gtk_widget_queue_draw(app->media_img);
 		if (app->media_play_img) gtk_widget_queue_draw(app->media_play_img);
 		if (app->media_eq_bar) gtk_widget_queue_draw(app->media_eq_bar);
+		if (app->notch_pill_area && app->bar_style == 1) gtk_widget_queue_draw(app->notch_pill_area);
 		if (app->media_eq_area) gtk_widget_queue_draw(app->media_eq_area);
 		if (app->hub_media_area) gtk_widget_queue_draw(app->hub_media_area);
 		if (app->hub_dash_area) gtk_widget_queue_draw(app->hub_dash_area);
@@ -4792,45 +5300,12 @@ static void start_media_eq_capture(struct bar_app *app) {
 		on_eq_cava_readable, app);
 }
 
-static void __attribute__((unused)) on_media_eq_draw(GtkDrawingArea *area, cairo_t *cr, int width, int height,
-		gpointer user_data) {
-	(void)area;
-	struct bar_app *app = user_data;
-	const struct m3_palette *m = &app->m3;
-	int bars = EQ_BARS;
-	double gap = 4.0;
-	double bw = ((double)width - (double)(bars - 1) * gap) / (double)bars;
-	if (bw < 2.5) bw = 2.5;
-	double max_bar = 0.0;
-	for (int i = 0; i < bars; i++) {
-		if (app->eq_bars[i] > max_bar) max_bar = app->eq_bars[i];
-	}
-	bool active = app->media_playing || (app->eq_has_audio && max_bar > 0.18);
-	for (int i = 0; i < bars; i++) {
-		int sym = abs(i - (EQ_BANDS - 1));
-		double v = (app->eq_has_audio || app->eq_proc != NULL) ? app->eq_bars[i] :
-			(app->media_playing
-				? (0.22 + 0.72 * fabs(sin(app->eq_phase * 2.4 + (double)sym * 0.55)))
-				: 0.14);
-		double bh = fmax(bw, v * (double)height);
-		double bx = (double)i * (bw + gap);
-		double by = ((double)height - bh) * 0.5;
-		cairo_rounded_rect(cr, bx, by, bw, bh, bw * 0.5);
-		if (active) {
-			cairo_set_source_rgb(cr, m->primary[0], m->primary[1], m->primary[2]);
-		} else {
-			cairo_set_source_rgb(cr, m->surface_container_highest[0],
-				m->surface_container_highest[1], m->surface_container_highest[2]);
-		}
-		cairo_fill(cr);
-	}
-}
 
 static gboolean on_media_eq_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer user_data) {
 	struct bar_app *app = user_data;
 	bool is_hub_cb = (app && widget == app->hub_stack);
 	if (!app || app->island_phase == ANIM_HIDDEN ||
-			(is_hub_cb ? (app->island_page != ISLAND_SINGLE_HUB)
+			(is_hub_cb ? (app->island_page != ISLAND_SINGLE_HUB && app->island_page != ISLAND_PILL_PREVIEW)
 			           : (app->island_page != ISLAND_MEDIA))) {
 		if (app) {
 			if (!app->media_playing) stop_media_eq_capture(app);
@@ -4849,10 +5324,12 @@ static gboolean on_media_eq_tick(GtkWidget *widget, GdkFrameClock *clock, gpoint
 		app->vinyl_angle += dt * 0.65;
 		if (app->vinyl_angle >= G_PI * 2.0) app->vinyl_angle -= G_PI * 2.0;
 		app->hub_wave_phase += dt * 4.8;
-		if (app->media_len_sec > 1.0) {
-			app->media_pos_sec = fmin(app->media_len_sec, app->media_pos_sec + dt);
-		} else {
-			app->media_pos_sec = fmod(app->media_pos_sec + dt, 240.0);
+		if (!app->media_seek_drag) {
+			if (app->media_len_sec > 1.0) {
+				app->media_pos_sec = fmin(app->media_len_sec, app->media_pos_sec + dt);
+			} else {
+				app->media_pos_sec = fmod(app->media_pos_sec + dt, 240.0);
+			}
 		}
 	}
 	double arm_tgt = app->media_playing ? 1.0 : 0.0;
@@ -4875,9 +5352,29 @@ static gboolean on_media_eq_tick(GtkWidget *widget, GdkFrameClock *clock, gpoint
 		double k = clamp_d(dt * speed, 0.0, 1.0);
 		app->eq_bars[i] = lerp_d(app->eq_bars[i], tgt, k);
 	}
+	app->di_shimmer_phase += dt * 1.45;
+	if (app->di_shimmer_phase > 1000.0) app->di_shimmer_phase -= 1000.0;
+	app->di_alert_pulse += dt * 4.5;
+	if (app->di_alert_pulse > 1000.0) app->di_alert_pulse -= 1000.0;
+	/* Smooth BarMeter targets & interpolation */
+	app->di_meter_tgt[0] = clamp_d((double)app->cur_vol_pct / 100.0, 0.0, 1.0);
+	app->di_meter_tgt[1] = clamp_d((double)app->cur_brt_pct / 100.0, 0.0, 1.0);
+	app->di_meter_tgt[2] = clamp_d((double)app->cur_mic_pct / 100.0, 0.0, 1.0);
+	for (int mi = 0; mi < 3; mi++) {
+		app->di_meter_val[mi] = lerp_d(app->di_meter_val[mi], app->di_meter_tgt[mi], clamp_d(dt * 8.5, 0.0, 1.0));
+	}
+	/* Advance 5x7 pixel-clock digit vertical roll animations */
+	for (int di = 0; di < 6; di++) {
+		if (app->di_clk_roll[di] < 1.0) {
+			app->di_clk_roll[di] = fmin(1.0, app->di_clk_roll[di] + dt / 0.56);
+		}
+	}
 	if (app->island_page == ISLAND_SINGLE_HUB) {
-		if (app->hub_media_area && app->hub_active_tab == 1) gtk_widget_queue_draw(app->hub_media_area);
 		if (app->hub_dash_area && app->hub_active_tab == 0) gtk_widget_queue_draw(app->hub_dash_area);
+		if (app->hub_media_area && app->hub_active_tab == 1) gtk_widget_queue_draw(app->hub_media_area);
+		if (app->hub_time_area && app->hub_active_tab == 2) gtk_widget_queue_draw(app->hub_time_area);
+	} else if (app->island_page == ISLAND_PILL_PREVIEW) {
+		if (app->pill_preview_area) gtk_widget_queue_draw(app->pill_preview_area);
 	} else {
 		gtk_widget_queue_draw(widget);
 		GtkWidget *par = gtk_widget_get_parent(widget);
@@ -5012,203 +5509,16 @@ static void poll_sys_telemetry(struct bar_app *app) {
 		app->cpu_hist[35] = app->cpu_pct;
 		app->ram_hist[35] = app->ram_pct;
 	}
-	if (app->home_cpu_lbl) {
-		char cb[64];
-		snprintf(cb, sizeof(cb), "CPU %.0f%%  ·  %.0f°C", app->cpu_pct, app->temp_c);
-		gtk_label_set_text(GTK_LABEL(app->home_cpu_lbl), cb);
-	}
-	if (app->home_ram_lbl) {
-		char rb[64];
-		snprintf(rb, sizeof(rb), "RAM %.1f G (%.0f%%)", app->ram_gb, app->ram_pct);
-		gtk_label_set_text(GTK_LABEL(app->home_ram_lbl), rb);
-	}
-	if (app->home_uptime_lbl) {
-		FILE *uf = fopen("/proc/uptime", "r");
-		if (uf) {
-			double up = 0;
-			if (fscanf(uf, "%lf", &up) == 1) {
-				int h = (int)(up / 3600.0);
-				int m = ((int)up % 3600) / 60;
-				char ub[64];
-				snprintf(ub, sizeof(ub), "%s %dh %dm", TR("已运行", "Up"), h, m);
-				gtk_label_set_text(GTK_LABEL(app->home_uptime_lbl), ub);
-			}
-			fclose(uf);
-		}
-	}
-	if (app->home_chart_area) gtk_widget_queue_draw(app->home_chart_area);
 	if (app->clock_tank_area) {
 		gtk_widget_queue_draw(app->clock_tank_area);
 	}
 }
 
-static void build_wave_path(cairo_t *cr, double x, double y, double w, double h,
-		double base_y, double amp, double freq, double phase) {
-	cairo_new_sub_path(cr);
-	cairo_move_to(cr, x, y + h);
-	int steps = (int)ceil(w / 3.0);
-	if (steps < 8) steps = 8;
-	for (int i = 0; i <= steps; i++) {
-		double t = (double)i / (double)steps;
-		double px = x + t * w;
-		double py = base_y + amp * (0.72 * sin(t * 2.0 * G_PI * freq + phase)
-			+ 0.28 * sin(t * 2.0 * G_PI * (freq * 1.8) - phase * 0.65));
-		cairo_line_to(cr, px, py);
-	}
-	cairo_line_to(cr, x + w, y + h);
-	cairo_close_path(cr);
-}
 
-static void draw_single_tank(cairo_t *cr, double x, double y, double w, double h,
-		double frac, double phase, double seed, const double bg[3], const double fill[3],
-		const double ink_dark[3], const double ink_light[3],
-		const char *top_lbl, const char *val_lbl) {
-	double r = 18.0;
-	cairo_rounded_rect(cr, x, y, w, h, r);
-	cairo_set_source_rgb(cr, bg[0], bg[1], bg[2]);
-	cairo_fill(cr);
 
-	cairo_save(cr);
-	cairo_rounded_rect(cr, x, y, w, h, r);
-	cairo_clip(cr);
 
-	double clamped = clamp_d(frac, 0.14, 1.0);
-	double fh = h * clamped;
-	double fy = y + h - fh;
-	double amp = (clamped > 0.94) ? 2.2 : 4.2;
 
-	/* Back wave layer for liquid depth */
-	build_wave_path(cr, x, y, w, h, fy - 1.5, amp * 0.9, 1.25, -phase * 0.85 + seed + 2.1);
-	cairo_set_source_rgba(cr, fill[0], fill[1], fill[2], 0.36);
-	cairo_fill(cr);
 
-	/* Front primary wave */
-	build_wave_path(cr, x, y, w, h, fy, amp, 1.05, phase + seed);
-	cairo_set_source_rgb(cr, fill[0], fill[1], fill[2]);
-	cairo_fill(cr);
-
-	/* Subtle liquid crest highlight along the front wave */
-	cairo_new_sub_path(cr);
-	int steps = (int)ceil(w / 3.0);
-	if (steps < 8) steps = 8;
-	for (int i = 0; i <= steps; i++) {
-		double t = (double)i / (double)steps;
-		double px = x + t * w;
-		double py = fy + amp * (0.72 * sin(t * 2.0 * G_PI * 1.05 + phase + seed)
-			+ 0.28 * sin(t * 2.0 * G_PI * (1.05 * 1.8) - (phase + seed) * 0.65));
-		if (i == 0) cairo_move_to(cr, px, py + 0.5);
-		else cairo_line_to(cr, px, py + 0.5);
-	}
-	cairo_set_line_width(cr, 1.2);
-	cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.22);
-	cairo_stroke(cr);
-
-	cairo_restore(cr);
-
-	/* Small label top-left */
-	PangoLayout *l1 = pango_cairo_create_layout(cr);
-	PangoFontDescription *d1 = pango_font_description_from_string("monospace Bold 8.5");
-	pango_layout_set_font_description(l1, d1);
-	pango_layout_set_text(l1, top_lbl, -1);
-	const double *top_c = (frac > 0.85) ? ink_dark : ink_light;
-	cairo_set_source_rgb(cr, top_c[0], top_c[1], top_c[2]);
-	cairo_move_to(cr, x + 11.0, y + 10.0);
-	pango_cairo_show_layout(cr, l1);
-	pango_font_description_free(d1);
-	g_object_unref(l1);
-
-	/* Big value bottom-left */
-	PangoLayout *l2 = pango_cairo_create_layout(cr);
-	PangoFontDescription *d2 = pango_font_description_from_string("monospace Bold 13.5");
-	pango_layout_set_font_description(l2, d2);
-	pango_layout_set_text(l2, val_lbl, -1);
-	int pw = 0, ph = 0;
-	pango_layout_get_pixel_size(l2, &pw, &ph);
-	const double *bot_c = ink_dark;
-	cairo_set_source_rgb(cr, bot_c[0], bot_c[1], bot_c[2]);
-	cairo_move_to(cr, x + 11.0, y + h - ph - 10.0);
-	pango_cairo_show_layout(cr, l2);
-	pango_font_description_free(d2);
-	g_object_unref(l2);
-}
-
-static gboolean on_clock_tank_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer user_data) {
-	struct bar_app *app = user_data;
-	if (app->island_phase == ANIM_HIDDEN || app->island_page != ISLAND_CLOCK || app->clock_cal_view) {
-		app->tank_tick_id = 0;
-		app->tank_last_us = 0;
-		return G_SOURCE_REMOVE;
-	}
-	gint64 now_us = gdk_frame_clock_get_frame_time(clock);
-	double dt = (app->tank_last_us > 0) ? ((double)(now_us - app->tank_last_us) / 1e6) : 0.016;
-	if (dt < 0.0 || dt > 0.05) dt = 0.016;
-	app->tank_last_us = now_us;
-	app->tank_phase += dt * 2.6;
-	gtk_widget_queue_draw(widget);
-	GtkWidget *par = gtk_widget_get_parent(widget);
-	if (par) gtk_widget_queue_draw(par);
-	return G_SOURCE_CONTINUE;
-}
-
-static void __attribute__((unused)) on_clock_tank_draw(GtkDrawingArea *area, cairo_t *cr, int width, int height,
-		gpointer user_data) {
-	(void)area;
-	struct bar_app *app = user_data;
-	const struct m3_palette *m = &app->m3;
-	double gap = 8.0;
-	double tw = ((double)width - gap * 2.0) / 3.0;
-	double th = (double)height;
-
-	char cpu_s[16], ram_s[16], tmp_s[16];
-	snprintf(cpu_s, sizeof(cpu_s), "%.0f%%", app->cpu_pct);
-	snprintf(ram_s, sizeof(ram_s), "%.1fG", app->ram_gb);
-	if (app->has_temp) {
-		snprintf(tmp_s, sizeof(tmp_s), "%.0f°", app->temp_c);
-	} else {
-		snprintf(tmp_s, sizeof(tmp_s), "%d%%", app->cur_vol_pct);
-	}
-
-	draw_single_tank(cr, 0.0, 0.0, tw, th, app->cpu_pct / 100.0, app->tank_phase, 0.0,
-		m->surface_container, m->primary_container, m->on_primary_container,
-		m->on_surface_variant, "CPU", cpu_s);
-	draw_single_tank(cr, tw + gap, 0.0, tw, th, app->ram_pct / 100.0, app->tank_phase, 1.9,
-		m->surface_container, m->primary, m->on_primary,
-		m->on_surface_variant, "RAM", ram_s);
-	draw_single_tank(cr, (tw + gap) * 2.0, 0.0, tw, th,
-		app->has_temp ? (app->temp_c / 100.0) : ((double)app->cur_vol_pct / 100.0),
-		app->tank_phase, 3.7,
-		m->surface_container, m->tertiary, m->on_primary,
-		m->on_surface_variant, app->has_temp ? "TEMP" : "VOL", tmp_s);
-}
-
-static void __attribute__((unused)) on_clock_flip_cal_clicked(GtkButton *btn, gpointer user_data) {
-	(void)btn;
-	struct bar_app *app = user_data;
-	app->clock_cal_view = !app->clock_cal_view;
-	gtk_stack_set_visible_child_name(GTK_STACK(app->clock_sub_stack),
-		app->clock_cal_view ? "cal" : "tanks");
-	if (!app->clock_cal_view && app->clock_tank_area && app->tank_tick_id == 0) {
-		app->tank_last_us = 0;
-		app->tank_tick_id = gtk_widget_add_tick_callback(
-			app->clock_tank_area, on_clock_tank_tick, app, NULL);
-	}
-}
-
-static void __attribute__((unused)) on_clock_sec_toggle_clicked(GtkButton *btn, gpointer user_data) {
-	(void)btn;
-	struct bar_app *app = user_data;
-	app->clock_detailed = !app->clock_detailed;
-	time_t now = time(NULL);
-	struct tm tm_now;
-	localtime_r(&now, &tm_now);
-	char time_buf[64];
-	if (app->clock_detailed) {
-		strftime(time_buf, sizeof(time_buf), "%m-%d  %H : %M : %S", &tm_now);
-	} else {
-		strftime(time_buf, sizeof(time_buf), "%H : %M", &tm_now);
-	}
-	gtk_button_set_label(GTK_BUTTON(app->clock_btn), time_buf);
-}
 
 static void on_conn_seg_wifi_clicked(GtkButton *btn, gpointer user_data) {
 	(void)btn;
@@ -5327,9 +5637,14 @@ static void update_battery_label(struct bar_app *app) {
 	DIR *dir = opendir("/sys/class/power_supply");
 	if (!dir) {
 		gtk_widget_set_visible(app->bat_btn, FALSE);
+		app->battery_pct = -1;
+		app->battery_charging = false;
+		if (app->notch_pill_area) gtk_widget_queue_draw(app->notch_pill_area);
 		return;
 	}
 	int cap = -1;
+	bool charging = false;
+	char bat_name[64] = {0};
 	struct dirent *ent;
 	while ((ent = readdir(dir)) != NULL) {
 		if (strncmp(ent->d_name, "BAT", 3) != 0) continue;
@@ -5339,10 +5654,26 @@ static void update_battery_label(struct bar_app *app) {
 		if (f) {
 			if (fscanf(f, "%d", &cap) != 1) cap = -1;
 			fclose(f);
-			break;
+			if (cap >= 0) {
+				g_strlcpy(bat_name, ent->d_name, sizeof(bat_name));
+				break;
+			}
 		}
 	}
 	closedir(dir);
+	if (cap >= 0 && bat_name[0]) {
+		char spath[320];
+		snprintf(spath, sizeof(spath), "/sys/class/power_supply/%s/status", bat_name);
+		FILE *sf = fopen(spath, "r");
+		if (sf) {
+			char sbuf[32] = {0};
+			if (fgets(sbuf, sizeof(sbuf), sf)) {
+				charging = (strncmp(sbuf, "Charging", 8) == 0 ||
+					strncmp(sbuf, "Full", 4) == 0);
+			}
+			fclose(sf);
+		}
+	}
 	if (cap >= 0) {
 		char buf[32];
 		snprintf(buf, sizeof(buf), "%d%%", cap);
@@ -5351,21 +5682,22 @@ static void update_battery_label(struct bar_app *app) {
 	} else {
 		gtk_widget_set_visible(app->bat_btn, FALSE);
 	}
+	app->battery_pct = cap;
+	app->battery_charging = charging;
+	if (app->notch_pill_area) gtk_widget_queue_draw(app->notch_pill_area);
 }
 
 static void apply_media_art_tex(struct bar_app *app, GdkTexture *tex) {
 	g_clear_object(&app->media_art_tex);
+	g_clear_pointer(&app->media_art_surf, cairo_surface_destroy);
+	app->media_art_surf_w = 0;
+	app->media_art_surf_h = 0;
 	app->media_art_tex = tex;
 	bool has_tex = (tex != NULL);
 	if (app->media_cover_bar) {
 		gtk_image_set_from_paintable(GTK_IMAGE(app->media_cover_bar),
 			has_tex ? GDK_PAINTABLE(tex) : NULL);
 		gtk_widget_set_visible(app->media_cover_bar, has_tex);
-	}
-	if (app->s2_media_cover) {
-		gtk_image_set_from_paintable(GTK_IMAGE(app->s2_media_cover),
-			has_tex ? GDK_PAINTABLE(tex) : NULL);
-		gtk_widget_set_visible(app->s2_media_cover, has_tex);
 	}
 	if (app->media_img) gtk_widget_set_visible(app->media_img, !has_tex);
 	if (app->media_cover_isl) {
@@ -5374,46 +5706,654 @@ static void apply_media_art_tex(struct bar_app *app, GdkTexture *tex) {
 		gtk_widget_set_visible(app->media_cover_isl, has_tex);
 	}
 	if (app->media_disc_isl) gtk_widget_set_visible(app->media_disc_isl, !has_tex);
+	/* Decode the cover off the animation path: the first media-panel open
+	 * used to pay for the texture download + ARGB conversion. */
+	if (has_tex) (void)media_art_surface_get(app);
 }
+
+/* One ARGB surface per track: decode the cover once instead of re-encoding /
+ * re-decoding it inside every frame of the media page. */
+static cairo_surface_t *media_art_surface_get(struct bar_app *app) {
+	if (!app || !app->media_art_tex) return NULL;
+	if (app->media_art_surf) return app->media_art_surf;
+	GdkTexture *tex = app->media_art_tex;
+	int tw = gdk_texture_get_width(tex);
+	int th = gdk_texture_get_height(tex);
+	if (tw <= 0 || th <= 0) return NULL;
+	cairo_surface_t *cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, tw, th);
+	if (!cs) return NULL;
+	gdk_texture_download(tex, cairo_image_surface_get_data(cs),
+		(gsize)cairo_image_surface_get_stride(cs));
+	cairo_surface_mark_dirty(cs);
+	app->media_art_surf = cs;
+	app->media_art_surf_w = tw;
+	app->media_art_surf_h = th;
+	return cs;
+}
+
+/* mode: 0 = stretch, 1 = cover-fill crop, 2 = fit/contain. */
+static void media_art_paint(cairo_t *cr, struct bar_app *app, double x, double y,
+		double w, double h, int mode) {
+	cairo_surface_t *surf = media_art_surface_get(app);
+	if (!surf || w <= 0.0 || h <= 0.0) return;
+	double sw = (double)app->media_art_surf_w;
+	double sh = (double)app->media_art_surf_h;
+	if (sw <= 0.0 || sh <= 0.0) return;
+	double sx = w / sw, sy = h / sh;
+	if (mode == 1) {
+		double sc = fmax(sx, sy);
+		sx = sy = sc;
+	} else if (mode == 2) {
+		double sc = fmin(sx, sy);
+		sx = sy = sc;
+	}
+	double dw = sw * sx, dh = sh * sy;
+	cairo_save(cr);
+	cairo_translate(cr, x + (w - dw) * 0.5, y + (h - dh) * 0.5);
+	cairo_scale(cr, sx, sy);
+	cairo_pattern_t *pat = cairo_pattern_create_for_surface(surf);
+	cairo_pattern_set_filter(pat, CAIRO_FILTER_GOOD);
+	cairo_set_source(cr, pat);
+	cairo_paint(cr);
+	cairo_pattern_destroy(pat);
+	cairo_restore(cr);
+}
+
+static bool youtube_id_from_url(const char *url, char *id, size_t id_sz) {
+	if (!url || !url[0] || id_sz < 12) return false;
+	const char *p = NULL;
+	const char *ybe = strstr(url, "youtu.be/");
+	if (ybe) {
+		p = ybe + 9;
+	} else {
+		const char *watch = strstr(url, "youtube.com/watch");
+		if (watch) {
+			const char *v = strstr(watch, "v=");
+			if (v) p = v + 2;
+		}
+		if (!p) {
+			const char *shorts = strstr(url, "youtube.com/shorts/");
+			if (shorts) p = shorts + strlen("youtube.com/shorts/");
+		}
+		if (!p) {
+			const char *embed = strstr(url, "youtube.com/embed/");
+			if (embed) p = embed + strlen("youtube.com/embed/");
+		}
+		if (!p) {
+			const char *live = strstr(url, "youtube.com/live/");
+			if (live) p = live + strlen("youtube.com/live/");
+		}
+	}
+	if (!p) return false;
+	for (int i = 0; i < 11; i++) {
+		if (!p[i]) return false;
+		char c = p[i];
+		if (!(g_ascii_isalnum(c) || c == '-' || c == '_')) return false;
+		id[i] = c;
+	}
+	id[11] = '\0';
+	return true;
+}
+
+static void media_art_cache_path(const char *url, char *out, size_t out_sz) {
+	if (!out || out_sz == 0) return;
+	out[0] = '\0';
+	if (!url || !url[0]) return;
+	char *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA1, url, -1);
+	char *dir = g_build_filename(g_get_user_cache_dir(), "kasumi", "covers", NULL);
+	g_mkdir_with_parents(dir, 0755);
+	g_snprintf(out, out_sz, "%s/%s.img", dir, hash);
+	g_free(hash);
+	g_free(dir);
+}
+
+static GdkTexture *media_art_load_cache(const char *url) {
+	char path[1024];
+	media_art_cache_path(url, path, sizeof(path));
+	struct stat st;
+	if (!path[0] || stat(path, &st) != 0 || st.st_size <= 1500) return NULL;
+	return gdk_texture_new_from_filename(path, NULL);
+}
+
+static void media_art_download(struct bar_app *app, const char *url, guint gen);
 
 static void on_media_art_http_done(GObject *src, GAsyncResult *res, gpointer user_data) {
 	struct bar_app *app = user_data;
+	if (!app) return;
 	GBytes *bytes = NULL;
-	if (g_subprocess_communicate_finish(G_SUBPROCESS(src), res, &bytes, NULL, NULL) && bytes) {
-		if (g_bytes_get_size(bytes) > 0) {
-			GdkTexture *tex = gdk_texture_new_from_bytes(bytes, NULL);
-			if (tex) apply_media_art_tex(app, tex);
-		}
-		g_bytes_unref(bytes);
+	bool ok = g_subprocess_communicate_finish(G_SUBPROCESS(src), res, &bytes, NULL, NULL);
+	gsize sz = (ok && bytes) ? g_bytes_get_size(bytes) : 0;
+	if (app->media_art_download_gen != app->media_art_gen) {
+		if (bytes) g_bytes_unref(bytes);
+		return;
 	}
+	if (sz > 1500) {
+		char path[1024];
+		media_art_cache_path(app->media_art_download_url, path, sizeof(path));
+		const guint8 *data = g_bytes_get_data(bytes, &sz);
+		if (path[0] && data && sz > 0) {
+			g_file_set_contents(path, (const gchar *)data, (gssize)sz, NULL);
+		}
+		GdkTexture *tex = gdk_texture_new_from_bytes(bytes, NULL);
+		if (tex) apply_media_art_tex(app, tex);
+	} else {
+		if (app->media_art_fallback_url[0] &&
+				strcmp(app->media_art_fallback_url, app->media_art_download_url) != 0) {
+			char fb[1024];
+			g_strlcpy(fb, app->media_art_fallback_url, sizeof(fb));
+			media_art_download(app, fb, app->media_art_gen);
+		} else {
+			apply_media_art_tex(app, NULL);
+		}
+	}
+	if (bytes) g_bytes_unref(bytes);
 }
 
-static void update_media_art(struct bar_app *app, const char *art_url) {
+static void media_art_download(struct bar_app *app, const char *url, guint gen) {
+	if (!url || !url[0] || gen != app->media_art_gen) return;
+	g_strlcpy(app->media_art_download_url, url, sizeof(app->media_art_download_url));
+	app->media_art_download_gen = gen;
+	const char *const argv[] = {
+		"curl", "-fsSL", "--max-time", "5", "--max-filesize", "5242880", url, NULL
+	};
+	GSubprocess *proc = g_subprocess_newv(argv,
+		G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL);
+	if (!proc) return;
+	g_subprocess_communicate_async(proc, NULL, NULL, on_media_art_http_done, app);
+	g_object_unref(proc);
+}
+
+static void update_media_art(struct bar_app *app, const char *art_url,
+		const char *track_url) {
 	if (!art_url) art_url = "";
-	if (strcmp(app->media_art_url, art_url) == 0) return;
-	snprintf(app->media_art_url, sizeof(app->media_art_url), "%.*s",
-		(int)(sizeof(app->media_art_url) - 1), art_url);
-	if (!art_url[0]) {
+	char yt_id[16] = {0};
+	char eff[1024];
+	char fb[1024] = {0};
+	if (youtube_id_from_url(track_url, yt_id, sizeof(yt_id))) {
+		g_snprintf(eff, sizeof(eff), "https://i.ytimg.com/vi/%s/maxresdefault.jpg", yt_id);
+		g_snprintf(fb, sizeof(fb), "https://i.ytimg.com/vi/%s/hqdefault.jpg", yt_id);
+	} else {
+		g_strlcpy(eff, art_url, sizeof(eff));
+	}
+	if (strcmp(app->media_art_url, eff) == 0) return;
+	app->media_art_gen++;
+	app->media_art_download_gen = 0;
+	g_strlcpy(app->media_art_url, eff, sizeof(app->media_art_url));
+	g_strlcpy(app->media_art_fallback_url, fb, sizeof(app->media_art_fallback_url));
+	app->media_art_download_url[0] = '\0';
+	if (!eff[0]) {
 		apply_media_art_tex(app, NULL);
 		return;
 	}
-	if (g_str_has_prefix(art_url, "file://")) {
+	if (g_str_has_prefix(eff, "file://") || eff[0] == '/') {
 		GdkTexture *tex = NULL;
-		char *path = g_filename_from_uri(art_url, NULL, NULL);
+		char *path = g_str_has_prefix(eff, "file://")
+			? g_filename_from_uri(eff, NULL, NULL) : g_strdup(eff);
 		if (path) {
 			tex = gdk_texture_new_from_filename(path, NULL);
 			g_free(path);
 		}
 		apply_media_art_tex(app, tex);
-	} else if (g_str_has_prefix(art_url, "http://") || g_str_has_prefix(art_url, "https://")) {
-		const char *const argv[] = {"curl", "-fsSL", "--max-time", "4", art_url, NULL};
-		GSubprocess *proc = g_subprocess_newv(argv,
-			G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL);
-		if (proc) {
-			g_subprocess_communicate_async(proc, NULL, NULL, on_media_art_http_done, app);
-			g_object_unref(proc);
+		return;
+	}
+	if (!(g_str_has_prefix(eff, "http://") || g_str_has_prefix(eff, "https://"))) {
+		apply_media_art_tex(app, NULL);
+		return;
+	}
+	GdkTexture *tex = media_art_load_cache(eff);
+	if (!tex && fb[0]) tex = media_art_load_cache(fb);
+	if (tex) {
+		apply_media_art_tex(app, tex);
+		return;
+	}
+	media_art_download(app, eff, app->media_art_gen);
+}
+
+/* --- Synced lyrics (port of quickshell-dynamic-island's LRCLIB flow) --- */
+
+struct lyric_line {
+	double t;
+	char *text;
+};
+
+static void lyrics_clear(struct bar_app *app) {
+	if (!app) return;
+	for (int i = 0; i < app->lyric_count; i++) g_free(app->lyric_lines[i].text);
+	g_free(app->lyric_lines);
+	app->lyric_lines = NULL;
+	app->lyric_count = 0;
+	app->lyric_synced = false;
+	app->lyric_available = false;
+}
+
+static int lyric_cmp(const void *a, const void *b) {
+	const struct lyric_line *la = a;
+	const struct lyric_line *lb = b;
+	if (la->t < lb->t) return -1;
+	if (la->t > lb->t) return 1;
+	return 0;
+}
+
+static int lyric_parse_timestamp(const char *s, double *out) {
+	if (!s || s[0] != '[') return 0;
+	const char *p = s + 1;
+	int mm = 0, digits = 0;
+	while (*p >= '0' && *p <= '9' && digits < 4) {
+		mm = mm * 10 + (*p - '0');
+		p++;
+		digits++;
+	}
+	if (digits == 0 || *p != ':') return 0;
+	p++;
+	int ss = 0;
+	digits = 0;
+	while (*p >= '0' && *p <= '9' && digits < 2) {
+		ss = ss * 10 + (*p - '0');
+		p++;
+		digits++;
+	}
+	if (digits == 0) return 0;
+	double frac = 0.0;
+	if (*p == '.' || *p == ':') {
+		p++;
+		int fd = 0, fv = 0;
+		while (*p >= '0' && *p <= '9' && fd < 3) {
+			fv = fv * 10 + (*p - '0');
+			p++;
+			fd++;
+		}
+		if (fd == 1) frac = fv / 10.0;
+		else if (fd == 2) frac = fv / 100.0;
+		else if (fd == 3) frac = fv / 1000.0;
+	}
+	if (*p != ']') return 0;
+	*out = mm * 60.0 + ss + frac;
+	return (int)(p - s) + 1;
+}
+
+static char *lyric_clip_text(const char *s) {
+	if (!s) return g_strdup("");
+	while (*s == ' ' || *s == '\t') s++;
+	char *t = g_strdup(s);
+	gsize len = strlen(t);
+	while (len > 0) {
+		char c = t[len - 1];
+		if (c == '\r' || c == '\n' || c == ' ' || c == '\t') t[--len] = '\0';
+		else break;
+	}
+	if (len > 200) {
+		len = 200;
+		while (len > 0 && (((unsigned char)t[len]) & 0xC0) == 0x80) len--;
+		t[len] = '\0';
+	}
+	return t;
+}
+
+static void lyrics_add_line(struct bar_app *app, double t, const char *text) {
+	if (app->lyric_count >= 5000) return;
+	app->lyric_lines = g_renew(struct lyric_line, app->lyric_lines,
+		(gsize)app->lyric_count + 1);
+	app->lyric_lines[app->lyric_count].t = t;
+	app->lyric_lines[app->lyric_count].text = lyric_clip_text(text ? text : "");
+	app->lyric_count++;
+}
+
+static void lyrics_parse(struct bar_app *app, const char *raw) {
+	lyrics_clear(app);
+	if (!raw || !raw[0]) return;
+	gchar **lines = g_strsplit(raw, "\n", 5001);
+	bool synced = false;
+	for (int li = 0; lines[li]; li++) {
+		const char *line = lines[li];
+		const char *p = line;
+		double stamps[16];
+		int ns = 0;
+		while (*p == '[') {
+			double ts = 0.0;
+			int used = lyric_parse_timestamp(p, &ts);
+			if (used <= 0) break;
+			if (ns < 16) stamps[ns++] = ts;
+			p += used;
+		}
+		/* Skip LRC metadata tags such as [ar:Artist] / [ti:Title]. */
+		if (ns == 0 && line[0] == '[') {
+			const char *close = strchr(line, ']');
+			if (close && !(line[1] >= '0' && line[1] <= '9')) continue;
+		}
+		char *text = lyric_clip_text(p);
+		if (text[0] || ns > 0) {
+			if (ns > 0) {
+				synced = true;
+				for (int k = 0; k < ns; k++) lyrics_add_line(app, stamps[k], text);
+			} else {
+				lyrics_add_line(app, -1.0, text);
+			}
+		}
+		g_free(text);
+	}
+	g_strfreev(lines);
+	app->lyric_synced = synced;
+	if (synced && app->lyric_count > 1) {
+		qsort(app->lyric_lines, (size_t)app->lyric_count,
+			sizeof(struct lyric_line), lyric_cmp);
+	}
+	app->lyric_available = (app->lyric_count > 0);
+}
+
+static char *lyric_json_string(const char *json, const char *key) {
+	if (!json || !key) return NULL;
+	char pat[64];
+	snprintf(pat, sizeof(pat), "\"%s\"", key);
+	const char *p = strstr(json, pat);
+	if (!p) return NULL;
+	p += strlen(pat);
+	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+	if (*p != ':') return NULL;
+	p++;
+	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+	if (*p != '"') return NULL;
+	p++;
+	GString *out = g_string_new(NULL);
+	while (*p) {
+		if (*p == '"') break;
+		if (*p == '\\' && p[1]) {
+			p++;
+			switch (*p) {
+			case 'n': g_string_append_c(out, '\n'); p++; break;
+			case 't': g_string_append_c(out, '\t'); p++; break;
+			case 'r': g_string_append_c(out, '\r'); p++; break;
+			case 'b': g_string_append_c(out, '\b'); p++; break;
+			case 'f': g_string_append_c(out, '\f'); p++; break;
+			case '"': g_string_append_c(out, '"'); p++; break;
+			case '\\': g_string_append_c(out, '\\'); p++; break;
+			case '/': g_string_append_c(out, '/'); p++; break;
+			case 'u': {
+				unsigned int cp = 0;
+				bool hex_ok = true;
+				for (int i = 0; i < 4; i++) {
+					const char *h = p + 1 + i;
+					unsigned int v;
+					if (*h >= '0' && *h <= '9') v = (unsigned)(*h - '0');
+					else if (*h >= 'a' && *h <= 'f') v = (unsigned)(*h - 'a' + 10);
+					else if (*h >= 'A' && *h <= 'F') v = (unsigned)(*h - 'A' + 10);
+					else { hex_ok = false; break; }
+					cp = (cp << 4) | v;
+				}
+				p += 5;
+				gunichar uc = hex_ok ? (gunichar)cp : (gunichar)0xFFFD;
+				if (hex_ok && cp >= 0xD800 && cp <= 0xDBFF &&
+						p[0] == '\\' && p[1] == 'u') {
+					unsigned int lo = 0;
+					bool lok = true;
+					for (int i = 0; i < 4; i++) {
+						const char *h = p + 2 + i;
+						unsigned int v;
+						if (*h >= '0' && *h <= '9') v = (unsigned)(*h - '0');
+						else if (*h >= 'a' && *h <= 'f') v = (unsigned)(*h - 'a' + 10);
+						else if (*h >= 'A' && *h <= 'F') v = (unsigned)(*h - 'A' + 10);
+						else { lok = false; break; }
+						lo = (lo << 4) | v;
+					}
+					if (lok && lo >= 0xDC00 && lo <= 0xDFFF) {
+						uc = (gunichar)(0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00));
+						p += 6;
+					}
+				}
+				char ubuf[8];
+				int n = g_unichar_to_utf8(uc, ubuf);
+				if (n > 0) g_string_append_len(out, ubuf, n);
+				break;
+			}
+			default:
+				g_string_append_c(out, *p);
+				p++;
+				break;
+			}
+		} else {
+			g_string_append_c(out, *p);
+			p++;
 		}
 	}
+	return g_string_free(out, FALSE);
+}
+
+static void lyrics_start_fetch(struct bar_app *app);
+static void lyrics_request(struct bar_app *app);
+static void on_lyrics_fetch_done(GObject *src, GAsyncResult *res, gpointer user_data);
+
+static gboolean on_lyrics_fetch_timeout(gpointer data) {
+	struct bar_app *app = data;
+	app->lyric_timeout_id = 0;
+	if (app->lyric_proc) g_subprocess_force_exit(app->lyric_proc);
+	return G_SOURCE_REMOVE;
+}
+
+static void on_lyrics_fetch_done(GObject *src, GAsyncResult *res, gpointer user_data) {
+	struct bar_app *app = user_data;
+	GSubprocess *proc = G_SUBPROCESS(src);
+	app->lyric_curl_busy = false;
+	if (app->lyric_timeout_id) {
+		g_source_remove(app->lyric_timeout_id);
+		app->lyric_timeout_id = 0;
+	}
+	char *out = NULL;
+	gboolean ok = g_subprocess_communicate_utf8_finish(proc, res, &out, NULL, NULL);
+	gsize out_len = (out && ok) ? strlen(out) : 0;
+	app->lyric_proc = NULL;
+	g_object_unref(proc);
+	bool current = (strcmp(app->lyric_fetch_key, app->lyric_key) == 0) &&
+		app->media_lyrics_enabled;
+	if (current && ok && out && out_len > 0 && out_len <= 5 * 1024 * 1024) {
+		const char *p = out;
+		while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+		char *synced = NULL;
+		char *plain = NULL;
+		const char *raw = NULL;
+		if (*p == '{') {
+			synced = lyric_json_string(out, "syncedLyrics");
+			plain = lyric_json_string(out, "plainLyrics");
+			raw = (synced && synced[0]) ? synced : plain;
+		} else if (*p != '\0') {
+			raw = p;
+		}
+		if (raw && raw[0]) {
+			if (app->lyric_cache_path[0]) {
+				g_file_set_contents(app->lyric_cache_path, raw, -1, NULL);
+			}
+			lyrics_parse(app, raw);
+		} else {
+			lyrics_clear(app);
+		}
+		g_free(synced);
+		g_free(plain);
+		app->lyric_loading = false;
+	} else if (current) {
+		lyrics_clear(app);
+		app->lyric_loading = false;
+	}
+	g_free(out);
+	if (app->lyric_retry_pending) {
+		app->lyric_retry_pending = false;
+		if (app->lyric_loading && app->media_lyrics_enabled && app->lyric_key[0]) {
+			lyrics_start_fetch(app);
+		}
+	} else if (!current && app->lyric_loading && app->media_lyrics_enabled &&
+			app->lyric_key[0]) {
+		lyrics_start_fetch(app);
+	}
+	if (app->hub_media_area) gtk_widget_queue_draw(app->hub_media_area);
+}
+
+static void lyrics_start_fetch(struct bar_app *app) {
+	if (!app->media_lyrics_enabled) return;
+	if (app->lyric_curl_busy) {
+		app->lyric_retry_pending = true;
+		return;
+	}
+	if (!app->lyric_key[0]) return;
+	const char *artist = app->media_artist_str;
+	const char *title = app->media_track_str;
+	if (!title[0]) return;
+
+	/* Multi-source fetcher: NetEase Cloud Music Web API first (handles NetEase Web
+	 * MPRIS titles, CJK/JP songs, missing artist, "- 网易云音乐" suffixes),
+	 * then falls back to lrclib.net /api/get and /api/search. */
+	static const char *py_script =
+		"import sys, re, json, urllib.request, urllib.parse\n"
+		"raw_t = (sys.argv[1] if len(sys.argv) > 1 else '').strip()\n"
+		"raw_a = (sys.argv[2] if len(sys.argv) > 2 else '').strip()\n"
+		"dur = int(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3].isdigit() else 0\n"
+		"for suf in [' - 网易云音乐', ' - 单曲 - 网易云音乐', ' - QQ音乐', ' - 酷狗音乐', ' - YouTube', ' - bilibili', ' _ 网易云音乐']:\n"
+		"    if raw_t.endswith(suf): raw_t = raw_t[:-len(suf)].strip()\n"
+		"if not raw_a and ' - ' in raw_t:\n"
+		"    parts = raw_t.split(' - ', 1)\n"
+		"    raw_t, raw_a = parts[0].strip(), parts[1].strip()\n"
+		"clean_t = re.sub(r'\\s*[\\(（\\[【][^\\)）\\]】]*(live|ver|mix|remix|cover|翻自|伴奏|纯音乐|official|mv|pv)[^\\)）\\]】]*[\\)）\\]】]', '', raw_t, flags=re.I).strip() or raw_t\n"
+		"clean_a = re.split(r'[/,、&]', raw_a)[0].strip() if raw_a else ''\n"
+		"hdrs = {'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36', 'Referer': 'https://music.163.com/'}\n"
+		"def get_json(url, timeout=5):\n"
+		"    req = urllib.request.Request(url, headers=hdrs)\n"
+		"    with urllib.request.urlopen(req, timeout=timeout) as r:\n"
+		"        return json.loads(r.read().decode('utf-8', 'ignore'))\n"
+		"def try_netease(q):\n"
+		"    try:\n"
+		"        u = 'https://music.163.com/api/search/get/web?type=1&limit=5&offset=0&s=' + urllib.parse.quote(q)\n"
+		"        d = get_json(u)\n"
+		"        songs = (d.get('result') or {}).get('songs') or []\n"
+		"        for s in songs[:3]:\n"
+		"            sid = s.get('id')\n"
+		"            if not sid: continue\n"
+		"            ld = get_json(f'https://music.163.com/api/song/lyric?id={sid}&lv=1&kv=1&tv=-1')\n"
+		"            lrc = ((ld.get('lrc') or {}).get('lyric') or '').strip()\n"
+		"            if lrc and len(lrc) > 12:\n"
+		"                return lrc\n"
+		"    except Exception:\n"
+		"        pass\n"
+		"    return ''\n"
+		"out = ''\n"
+		"queries = []\n"
+		"if clean_a: queries.append(f'{clean_t} {clean_a}')\n"
+		"queries.append(clean_t)\n"
+		"for q in queries:\n"
+		"    out = try_netease(q)\n"
+		"    if out: break\n"
+		"if not out:\n"
+		"    try:\n"
+		"        params = {'track_name': clean_t}\n"
+		"        if clean_a: params['artist_name'] = clean_a\n"
+		"        if dur > 0: params['duration'] = str(dur)\n"
+		"        d = get_json('https://lrclib.net/api/get?' + urllib.parse.urlencode(params))\n"
+		"        out = (d.get('syncedLyrics') or d.get('plainLyrics') or '').strip()\n"
+		"    except Exception:\n"
+		"        pass\n"
+		"if not out:\n"
+		"    try:\n"
+		"        q = f'{clean_t} {clean_a}'.strip()\n"
+		"        arr = get_json('https://lrclib.net/api/search?q=' + urllib.parse.quote(q))\n"
+		"        if isinstance(arr, list):\n"
+		"            for item in arr[:5]:\n"
+		"                out = (item.get('syncedLyrics') or item.get('plainLyrics') or '').strip()\n"
+		"                if out: break\n"
+		"    except Exception:\n"
+		"        pass\n"
+		"if out:\n"
+		"    sys.stdout.write(out)\n";
+
+	char dur_s[16];
+	snprintf(dur_s, sizeof(dur_s), "%d", (app->media_len_sec > 0.5) ? (int)lround(app->media_len_sec) : 0);
+	const char *const argv[] = {"python3", "-c", py_script, title, artist, dur_s, NULL};
+	GSubprocess *proc = g_subprocess_newv(argv,
+		G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL);
+	if (!proc) {
+		app->lyric_loading = false;
+		return;
+	}
+	g_strlcpy(app->lyric_fetch_key, app->lyric_key, sizeof(app->lyric_fetch_key));
+	app->lyric_curl_busy = true;
+	app->lyric_proc = proc;
+	app->lyric_timeout_id = g_timeout_add_seconds(14, on_lyrics_fetch_timeout, app);
+	g_subprocess_communicate_utf8_async(proc, NULL, NULL, on_lyrics_fetch_done, app);
+}
+
+static void lyrics_sync_button(struct bar_app *app) {
+	if (!app || !app->hub_lyrics_btn) return;
+	ref_chip_set_active(app->hub_lyrics_btn,
+		app->show_lyrics && app->hub_active_tab == 1);
+}
+
+static void on_hub_lyrics_clicked(GtkButton *btn, gpointer data) {
+	(void)btn;
+	struct bar_app *app = data;
+	if (!app->media_lyrics_enabled) return;
+	if (app->hub_active_tab != 1) hub_apply_view(app, 1);
+	if (app->media_panel_mode != 0) {
+		app->media_panel_mode = 0;
+		hub_media_panel_sync(app);
+	}
+	app->show_lyrics = !app->show_lyrics;
+	if (app->show_lyrics) lyrics_request(app);
+	hub_apply_view(app, 1);
+	if (app->hub_media_area) gtk_widget_queue_draw(app->hub_media_area);
+}
+
+static void lyrics_request(struct bar_app *app) {
+	if (!app) return;
+	const char *artist = app->media_artist_str;
+	const char *title = app->media_track_str;
+	if (!app->media_available || !title[0]) {
+		if (app->lyric_key[0]) {
+			app->lyric_key[0] = '\0';
+			lyrics_clear(app);
+			app->lyric_loading = false;
+			if (app->hub_media_area) gtk_widget_queue_draw(app->hub_media_area);
+		}
+		return;
+	}
+	char key[512];
+	snprintf(key, sizeof(key), "%s\t%s", artist, title);
+	if (strcmp(key, app->lyric_key) == 0) return;
+	g_strlcpy(app->lyric_key, key, sizeof(app->lyric_key));
+	lyrics_clear(app);
+	app->lyric_loading = app->media_lyrics_enabled;
+	if (!app->media_lyrics_enabled) {
+		if (app->hub_media_area) gtk_widget_queue_draw(app->hub_media_area);
+		return;
+	}
+	char *low_a = g_utf8_strdown(artist, -1);
+	char *low_t = g_utf8_strdown(title, -1);
+	char *hkey = g_strdup_printf("%s\n%s", low_a, low_t);
+	char *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA1, hkey, -1);
+	char *dir = g_build_filename(g_get_user_cache_dir(), "kasumi", "lyrics", NULL);
+	g_mkdir_with_parents(dir, 0755);
+	char *path = g_strdup_printf("%s/%s.lrc", dir, hash);
+	g_strlcpy(app->lyric_cache_path, path, sizeof(app->lyric_cache_path));
+	g_free(low_a);
+	g_free(low_t);
+	g_free(hkey);
+	g_free(hash);
+	g_free(dir);
+	g_free(path);
+	char *data = NULL;
+	gsize len = 0;
+	if (g_file_get_contents(app->lyric_cache_path, &data, &len, NULL)) {
+		if (len > 0) {
+			lyrics_parse(app, data);
+			app->lyric_loading = false;
+			g_free(data);
+			if (app->hub_media_area) gtk_widget_queue_draw(app->hub_media_area);
+			return;
+		}
+		g_free(data);
+		struct stat st;
+		if (stat(app->lyric_cache_path, &st) == 0 &&
+				(time(NULL) - st.st_mtime) < 604800) {
+			app->lyric_loading = false;
+			if (app->hub_media_area) gtk_widget_queue_draw(app->hub_media_area);
+			return;
+		}
+	}
+	lyrics_start_fetch(app);
+	if (app->hub_media_area) gtk_widget_queue_draw(app->hub_media_area);
 }
 
 static void on_async_status_done(GObject *src, GAsyncResult *res, gpointer user_data) {
@@ -5427,7 +6367,8 @@ static void on_async_status_done(GObject *src, GAsyncResult *res, gpointer user_
 	}
 
 	char **lines = g_strsplit(stdout_buf, "\n", 4);
-	if (lines && lines[0] && strncmp(lines[0], "Volume:", 7) == 0) {
+	gsize nlines = lines ? g_strv_length(lines) : 0;
+	if (nlines > 0 && lines[0] && strncmp(lines[0], "Volume:", 7) == 0) {
 		double val = 0.0;
 		if (sscanf(lines[0] + 7, "%lf", &val) == 1) {
 			int pct = (int)lround(val * 100.0);
@@ -5449,21 +6390,22 @@ static void on_async_status_done(GObject *src, GAsyncResult *res, gpointer user_
 		}
 	}
 
-	if (lines && lines[0] && lines[1]) {
+	if (nlines > 1 && lines[0] && lines[1]) {
 		char *sep = strchr(lines[1], '|');
 		if (sep) {
 			*sep = '\0';
 			g_strstrip(lines[1]);
 			const char *st = lines[1];
-			char **meta = g_strsplit(sep + 1, "|||", 4);
-			if (meta[0]) g_strstrip(meta[0]);
-			if (meta[0] && meta[1]) g_strstrip(meta[1]);
-			if (meta[0] && meta[1] && meta[2]) g_strstrip(meta[2]);
-			if (meta[0] && meta[1] && meta[2] && meta[3]) g_strstrip(meta[3]);
-			const char *title = (meta[0] && meta[0][0]) ? meta[0] : "";
-			const char *artist = (meta[0] && meta[1] && meta[1][0]) ? meta[1] : "";
-			const char *art_url = (meta[0] && meta[1] && meta[2] && meta[2][0]) ? meta[2] : "";
-			const char *pname = (meta[0] && meta[1] && meta[2] && meta[3] && meta[3][0]) ? meta[3] : "";
+			char **meta = g_strsplit(sep + 1, "|||", 7);
+			gsize meta_n = meta ? g_strv_length(meta) : 0;
+			for (gsize mi = 0; mi < meta_n; mi++) {
+				g_strstrip(meta[mi]);
+			}
+			const char *title = (meta_n > 0 && meta[0][0]) ? meta[0] : "";
+			const char *artist = (meta_n > 1 && meta[1][0]) ? meta[1] : "";
+			const char *art_url = (meta_n > 2 && meta[2][0]) ? meta[2] : "";
+			const char *track_url = (meta_n > 5 && meta[5][0]) ? meta[5] : "";
+			const char *pname = (meta_n > 6 && meta[6][0]) ? meta[6] : "";
 			if (pname[0]) {
 				g_strlcpy(app->media_player_name, pname, sizeof(app->media_player_name));
 				g_strstrip(app->media_player_name);
@@ -5472,6 +6414,21 @@ static void on_async_status_done(GObject *src, GAsyncResult *res, gpointer user_
 			}
 			bool in_grace = (g_get_monotonic_time() < app->media_act_grace_us);
 			bool polled_playing = (strcmp(st, "Playing") == 0);
+			app->media_available = (title[0] != '\0');
+			double len_s = 0.0;
+			if (meta_n > 3 && meta[3] && meta[3][0]) {
+				double len_us = g_ascii_strtod(meta[3], NULL);
+				if (len_us > 0.0) len_s = len_us / 1000000.0;
+			}
+			app->media_len_sec = (len_s > 0.5) ? len_s : 0.0;
+			double pos_s = 0.0;
+			if (meta_n > 4 && meta[4] && meta[4][0]) {
+				pos_s = g_ascii_strtod(meta[4], NULL);
+				if (pos_s >= 1000000.0) pos_s /= 1000000.0;
+			}
+			if (pos_s < 0.0) pos_s = 0.0;
+			if (app->media_len_sec > 1.0 && pos_s > app->media_len_sec) pos_s = app->media_len_sec;
+			if (!in_grace) app->media_pos_sec = pos_s;
 			if (title[0]) {
 				if (!in_grace) app->media_playing = polled_playing;
 				char bar_txt[256];
@@ -5493,7 +6450,8 @@ static void on_async_status_done(GObject *src, GAsyncResult *res, gpointer user_
 				snprintf(app->media_track_str, sizeof(app->media_track_str), "%s", TR("暂无播放", "Nothing playing"));
 				app->media_artist_str[0] = '\0';
 			}
-			update_media_art(app, art_url);
+			update_media_art(app, art_url, track_url);
+			lyrics_request(app);
 			g_strfreev(meta);
 			if (app->media_img) gtk_widget_queue_draw(app->media_img);
 			if (app->media_title_lbl) {
@@ -5526,15 +6484,28 @@ static void on_async_status_done(GObject *src, GAsyncResult *res, gpointer user_
 		}
 	}
 
-	if (lines && lines[0] && lines[1] && lines[2]) {
+	if (nlines > 2 && lines[0] && lines[1] && lines[2]) {
 		g_strstrip(lines[2]);
 		if (lines[2][0]) {
 			gtk_label_set_text(GTK_LABEL(app->wifi_lbl), lines[2]);
 			g_strlcpy(app->wifi_ssid_cur, lines[2], sizeof(app->wifi_ssid_cur));
-			if (app->conn_wifi_hub_area) gtk_widget_queue_draw(app->conn_wifi_hub_area);
 		} else {
 			app->wifi_ssid_cur[0] = '\0';
 			update_network_fallback(app);
+		}
+	}
+
+	if (nlines > 3 && lines[3]) {
+		char *sp = strchr(lines[3], '|');
+		if (sp) {
+			*sp = '\0';
+			g_strstrip(lines[3]);
+			g_strstrip(sp + 1);
+			g_strlcpy(app->media_shuffle, lines[3][0] ? lines[3] : "Off",
+				sizeof(app->media_shuffle));
+			g_strlcpy(app->media_loop, (sp + 1)[0] ? sp + 1 : "None",
+				sizeof(app->media_loop));
+			media_modes_sync_buttons(app);
 		}
 	}
 
@@ -5552,10 +6523,15 @@ static void poll_async_status(struct bar_app *app) {
 		"[ -z \"$p\" ] && p=$(playerctl -l 2>/dev/null | head -n1); "
 		"if [ -n \"$p\" ]; then "
 		"  st=$(playerctl -p \"$p\" status 2>/dev/null | tr -d '\\r\\n' || true); "
-		"  tt=$(playerctl -p \"$p\" metadata --format '{{title}}|||{{artist}}|||{{mpris:artUrl}}' 2>/dev/null | tr -d '\\r\\n' || true); "
+		"  tt=$(playerctl -p \"$p\" metadata --format '{{title}}|||{{artist}}|||{{mpris:artUrl}}|||{{mpris:length}}|||{{position}}|||{{xesam:url}}' 2>/dev/null | tr -d '\\r\\n' || true); "
 		"  printf '%s|%s|||%s\\n' \"$st\" \"$tt\" \"$p\"; "
 		"else printf '|\\n'; fi; "
-		"LC_ALL=C nmcli -t -f ACTIVE,SSID dev wifi 2>/dev/null | sed -n 's/^yes://p' | head -n1";
+		"w=$(LC_ALL=C nmcli -t -f ACTIVE,SSID dev wifi 2>/dev/null | sed -n 's/^yes://p' | head -n1); printf '%s\\n' \"$w\"; "
+		"if [ -n \"$p\" ]; then "
+		"  sh=$(timeout 1 playerctl -p \"$p\" shuffle 2>/dev/null | tr -d '\\r\\n'); "
+		"  lo=$(timeout 1 playerctl -p \"$p\" loop 2>/dev/null | tr -d '\\r\\n'); "
+		"  printf '%s|%s\\n' \"$sh\" \"$lo\"; "
+		"else printf '|\\n'; fi";
 	const char *const argv[] = {"/bin/sh", "-c", cmd, NULL};
 	GSubprocess *proc = g_subprocess_newv(argv,
 		G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL);
@@ -5565,6 +6541,1684 @@ static void poll_async_status(struct bar_app *app) {
 	g_object_unref(proc);
 }
 
+static void on_privacy_activity_done(GObject *src, GAsyncResult *res, gpointer user_data) {
+	struct bar_app *app = user_data;
+	app->privacy_busy = false;
+	char *out = NULL;
+	if (!g_subprocess_communicate_utf8_finish(G_SUBPROCESS(src), res, &out, NULL, NULL) ||
+			!out) {
+		g_free(out);
+		return;
+	}
+	int m = 0, c = 0;
+	char callapp[128] = {0};
+	sscanf(out, "%d %d %127s", &m, &c, callapp);
+	g_free(out);
+	bool new_mic = (m != 0);
+	bool new_cam = (c != 0);
+	if (app->mic_active != new_mic) {
+		app->mic_active = new_mic;
+		device_event_push(app, 1, new_mic);
+		if (app->notch_pill_area) gtk_widget_queue_draw(app->notch_pill_area);
+	}
+	if (app->camera_active != new_cam) {
+		app->camera_active = new_cam;
+		device_event_push(app, 2, new_cam);
+		if (app->notch_pill_area) gtk_widget_queue_draw(app->notch_pill_area);
+	}
+	call_update_pipewire(app, callapp);
+}
+
+/* Mirrors quickshell-dynamic-island's privacy detection: the default PipeWire
+ * source reporting State: running means something is capturing, and fuser on
+ * /dev/video* means something is using the camera. */
+static void poll_privacy_activity(struct bar_app *app) {
+	if (app->privacy_busy) return;
+	const char *cmd =
+		"m=0; c=0; "
+		"if command -v pactl >/dev/null 2>&1; then "
+		"  src=$(timeout 1 pactl get-default-source 2>/dev/null | tr -d '\\r\\n'); "
+		"  st=$(timeout 1 pactl list sources 2>/dev/null | awk -v t=\"$src\" "
+		"    '$1==\"Name:\"{hit=($2==t)} hit && $1==\"State:\"{print tolower($2); exit}'); "
+		"  [ \"$st\" = \"running\" ] && m=1; "
+		"fi; "
+		"if command -v fuser >/dev/null 2>&1 && fuser /dev/video* >/dev/null 2>&1; then c=1; fi; "
+		"app=\"\"; "
+		"if command -v pactl >/dev/null 2>&1; then "
+		"  sink=$(pactl list sink-inputs 2>/dev/null | sed -n 's/.*application\\.name = \"\\(.*\\)\"/\\1/p;s/.*application\\.process\\.binary = \"\\(.*\\)\"/\\1/p' | tr '[:upper:]' '[:lower:]'); "
+		"  cap=$(pactl list source-outputs 2>/dev/null | sed -n 's/.*application\\.name = \"\\(.*\\)\"/\\1/p;s/.*application\\.process\\.binary = \"\\(.*\\)\"/\\1/p' | tr '[:upper:]' '[:lower:]'); "
+		"  for a in $sink; do case \"$a\" in *signal*|*telegram*|*whatsapp*) for b in $cap; do [ \"$b\" = \"$a\" ] && { app=\"$a\"; break 2; }; done;; esac; done; "
+		"fi; "
+		"printf '%s %s %s\\n' \"$m\" \"$c\" \"$app\"";
+	const char *const argv[] = {"/bin/sh", "-c", cmd, NULL};
+	GSubprocess *proc = g_subprocess_newv(argv,
+		G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL);
+	if (!proc) return;
+	app->privacy_busy = true;
+	g_subprocess_communicate_utf8_async(proc, NULL, NULL, on_privacy_activity_done, app);
+	g_object_unref(proc);
+}
+
+/* --- Notifications: org.freedesktop.Notifications server --- */
+
+struct kasumi_notif {
+	guint32 id;
+	char *app_name;
+	char *icon;
+	char *summary;
+	char *body;
+	char **action_ids;
+	char **action_labels;
+	int n_actions;
+	bool has_reply;
+	char *reply_placeholder;
+	char *reply_submit_label;
+	gint64 expire_us;
+};
+
+static void notif_free(gpointer data) {
+	struct kasumi_notif *n = data;
+	if (!n) return;
+	g_free(n->app_name);
+	g_free(n->icon);
+	g_free(n->summary);
+	g_free(n->body);
+	for (int i = 0; i < n->n_actions; i++) {
+		g_free(n->action_ids[i]);
+		g_free(n->action_labels[i]);
+	}
+	g_free(n->action_ids);
+	g_free(n->action_labels);
+	g_free(n->reply_placeholder);
+	g_free(n->reply_submit_label);
+	g_free(n);
+}
+
+static struct kasumi_notif *notif_find(struct bar_app *app, guint32 id) {
+	if (!app || !app->notifications || id == 0) return NULL;
+	for (guint i = 0; i < app->notifications->len; i++) {
+		struct kasumi_notif *n = g_ptr_array_index(app->notifications, i);
+		if (n && n->id == id) return n;
+	}
+	return NULL;
+}
+
+static struct kasumi_notif *notif_newest(struct bar_app *app) {
+	if (!app || !app->notifications || app->notifications->len == 0) return NULL;
+	return g_ptr_array_index(app->notifications, app->notifications->len - 1);
+}
+
+static void notif_emit_signal(struct bar_app *app, const char *signal_name, GVariant *params) {
+	if (!app || !app->notif_conn || !app->notif_name_owned) return;
+	g_dbus_connection_emit_signal(app->notif_conn, NULL,
+		"/org/freedesktop/Notifications", "org.freedesktop.Notifications",
+		signal_name, params, NULL);
+}
+
+static void notif_ui_rebuild(struct bar_app *app);
+static void notif_show_newest(struct bar_app *app);
+static void notif_finish(struct bar_app *app);
+static void notif_dismiss(struct bar_app *app, guint32 id, guint32 reason);
+
+static void on_notif_action_clicked(GtkButton *btn, gpointer user_data) {
+	struct bar_app *app = user_data;
+	guint32 id = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(btn), "notif-id"));
+	const char *action = g_object_get_data(G_OBJECT(btn), "notif-action");
+	if (!action || id == 0) return;
+	notif_emit_signal(app, "ActionInvoked", g_variant_new("(us)", id, action));
+	notif_dismiss(app, id, 2);
+}
+
+static void on_notif_copy_clicked(GtkButton *btn, gpointer user_data) {
+	struct bar_app *app = user_data;
+	guint32 id = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(btn), "notif-id"));
+	struct kasumi_notif *n = notif_find(app, id);
+	if (!n) return;
+	GdkClipboard *cb = gdk_display_get_clipboard(gdk_display_get_default());
+	if (cb) gdk_clipboard_set_text(cb, n->body);
+}
+
+static void on_notif_close_clicked(GtkButton *btn, gpointer user_data) {
+	struct bar_app *app = user_data;
+	guint32 id = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(btn), "notif-id"));
+	if (id == 0) id = app->shown_notif_id;
+	if (id != 0) notif_dismiss(app, id, 2);
+}
+
+static void on_notif_reply_send(GtkWidget *w, gpointer user_data) {
+	(void)w;
+	struct bar_app *app = user_data;
+	if (!app->shown_notif_id || !app->notify_reply_entry) return;
+	const char *raw = gtk_editable_get_text(GTK_EDITABLE(app->notify_reply_entry));
+	char *text = g_strstrip(g_strdup(raw ? raw : ""));
+	if (!text[0]) {
+		g_free(text);
+		return;
+	}
+	guint32 id = app->shown_notif_id;
+	notif_emit_signal(app, "NotificationReplied", g_variant_new("(us)", id, text));
+	g_free(text);
+	notif_dismiss(app, id, 2);
+}
+
+/* The notification record keeps an absolute expiry but not the original
+ * timeout, so the progress line uses the first remaining value seen for the
+ * shown notification as its full scale (the bar then empties in step with the
+ * countdown). Kept as file-scope state so no struct layout changes are needed. */
+static guint32 ref_notif_prog_id;
+static gint64 ref_notif_prog_total_us;
+static double ref_notif_prog_ratio;
+
+static void notif_ui_update_countdown(struct bar_app *app) {
+	if (!app || !app->notify_time_lbl) return;
+	struct kasumi_notif *n = notif_find(app, app->shown_notif_id);
+	bool has_expiry = (n && n->expire_us > 0);
+	gint64 rem_us = 0;
+	char buf[16] = "";
+	if (has_expiry) {
+		rem_us = n->expire_us - g_get_monotonic_time();
+		int secs = (int)((rem_us + 999999) / 1000000);
+		if (secs < 0) secs = 0;
+		snprintf(buf, sizeof(buf), "%ds", secs);
+	}
+	gtk_label_set_text(GTK_LABEL(app->notify_time_lbl), buf);
+	if (has_expiry) {
+		if (ref_notif_prog_id != app->shown_notif_id || ref_notif_prog_total_us <= 0) {
+			ref_notif_prog_id = app->shown_notif_id;
+			ref_notif_prog_total_us = rem_us > 0 ? rem_us : 1;
+		}
+		ref_notif_prog_ratio = clamp_d((double)rem_us / (double)ref_notif_prog_total_us,
+			0.0, 1.0);
+	} else {
+		ref_notif_prog_id = app->shown_notif_id;
+		ref_notif_prog_total_us = 0;
+		ref_notif_prog_ratio = 0.0;
+	}
+	if (app->notify_page) {
+		GtkWidget *prog = g_object_get_data(G_OBJECT(app->notify_page),
+			"ref-notify-progress");
+		if (prog) gtk_widget_queue_draw(prog);
+	}
+}
+
+static GIcon *notif_icon_for(const char *icon) {
+	if (!icon || !icon[0]) return NULL;
+	if (g_str_has_prefix(icon, "file://")) {
+		GFile *f = g_file_new_for_uri(icon);
+		GIcon *gi = g_file_icon_new(f);
+		g_object_unref(f);
+		return gi;
+	}
+	if (icon[0] == '/') {
+		GFile *f = g_file_new_for_path(icon);
+		GIcon *gi = g_file_icon_new(f);
+		g_object_unref(f);
+		return gi;
+	}
+	return g_themed_icon_new(icon);
+}
+
+/* Whether the notification supplies a usable icon; used to pick between the
+ * real (coloured) app icon and the cairo-drawn music-note placeholder. */
+static bool notif_icon_resolvable(const char *icon) {
+	if (!icon || !icon[0]) return false;
+	if (g_str_has_prefix(icon, "file://")) {
+		GFile *f = g_file_new_for_uri(icon);
+		bool ok = f && g_file_query_exists(f, NULL);
+		if (f) g_object_unref(f);
+		return ok;
+	}
+	if (icon[0] == '/') return g_file_test(icon, G_FILE_TEST_EXISTS);
+	GdkDisplay *dpy = gdk_display_get_default();
+	GtkIconTheme *theme = dpy ? gtk_icon_theme_get_for_display(dpy) : NULL;
+	return theme && gtk_icon_theme_has_icon(theme, icon);
+}
+
+/* Keep app-supplied action labels from stretching the chip row past the
+ * fixed 500px card width; long labels ellipsize inside a capped chip. */
+static void ref_notif_cap_button_label(GtkWidget *btn, int max_chars) {
+	if (!btn || !GTK_IS_BUTTON(btn)) return;
+	GtkWidget *lbl = gtk_button_get_child(GTK_BUTTON(btn));
+	if (lbl && GTK_IS_LABEL(lbl)) {
+		gtk_label_set_ellipsize(GTK_LABEL(lbl), PANGO_ELLIPSIZE_END);
+		gtk_label_set_max_width_chars(GTK_LABEL(lbl), max_chars);
+	}
+}
+
+static void notif_ui_rebuild(struct bar_app *app) {
+	struct kasumi_notif *n = notif_find(app, app->shown_notif_id);
+	if (!app->notify_page || !n) return;
+	app->notif_current_has_reply = n->has_reply;
+	if (app->notify_app_lbl) {
+		const char *raw = n->app_name[0] ? n->app_name : TR("通知", "Notification");
+		char *upper = g_utf8_strup(raw, -1);
+		gtk_label_set_text(GTK_LABEL(app->notify_app_lbl), upper ? upper : raw);
+		g_free(upper);
+	}
+	/* A notification without a summary keeps its body as the primary line so
+	 * the card never shows an empty headline with the text duplicated below. */
+	bool has_summary = n->summary[0] != '\0';
+	bool has_body = n->body[0] != '\0';
+	const char *headline = has_summary ? n->summary
+		: (has_body ? n->body : TR("新通知", "New notification"));
+	bool show_body = has_summary && has_body;
+	if (app->notify_sum_lbl) gtk_label_set_text(GTK_LABEL(app->notify_sum_lbl), headline);
+	if (app->notify_body_lbl) {
+		gtk_label_set_text(GTK_LABEL(app->notify_body_lbl), show_body ? n->body : "");
+		gtk_widget_set_visible(app->notify_body_lbl, show_body);
+	}
+	if (app->notify_icon) {
+		GtkWidget *fallback = g_object_get_data(G_OBJECT(app->notify_icon),
+			"ref-fallback");
+		bool have_icon = notif_icon_resolvable(n->icon);
+		if (have_icon) {
+			GIcon *gi = notif_icon_for(n->icon);
+			if (gi) {
+				gtk_image_set_from_gicon(GTK_IMAGE(app->notify_icon), gi);
+				g_object_unref(gi);
+			} else {
+				have_icon = false;
+			}
+		}
+		if (have_icon) {
+			gtk_widget_set_visible(app->notify_icon, TRUE);
+			if (fallback) gtk_widget_set_visible(fallback, FALSE);
+		} else {
+			gtk_image_clear(GTK_IMAGE(app->notify_icon));
+			gtk_widget_set_visible(app->notify_icon, FALSE);
+			if (fallback) {
+				gtk_widget_set_visible(fallback, TRUE);
+				gtk_widget_queue_draw(fallback);
+			}
+		}
+	}
+	if (app->notify_actions_box) {
+		GtkWidget *child;
+		while ((child = gtk_widget_get_first_child(app->notify_actions_box)) != NULL) {
+			gtk_box_remove(GTK_BOX(app->notify_actions_box), child);
+		}
+		int nbtn = 0;
+		for (int i = 0; i < n->n_actions; i++) {
+			if (strcmp(n->action_ids[i], "inline-reply") == 0) continue;
+			const char *label = n->action_labels[i][0] ? n->action_labels[i] : n->action_ids[i];
+			GtkWidget *b = gtk_button_new_with_label(label);
+			gtk_widget_add_css_class(b, "ref-notify-chip");
+			gtk_widget_set_focus_on_click(b, FALSE);
+			ref_notif_cap_button_label(b, 16);
+			g_object_set_data(G_OBJECT(b), "notif-id", GUINT_TO_POINTER(n->id));
+			g_object_set_data_full(G_OBJECT(b), "notif-action",
+				g_strdup(n->action_ids[i]), g_free);
+			g_signal_connect(b, "clicked", G_CALLBACK(on_notif_action_clicked), app);
+			gtk_box_append(GTK_BOX(app->notify_actions_box), b);
+			nbtn++;
+		}
+		if (n->body[0]) {
+			GtkWidget *copy = gtk_button_new_with_label(TR("复制", "Copy"));
+			gtk_widget_add_css_class(copy, "ref-notify-chip");
+			gtk_widget_set_focus_on_click(copy, FALSE);
+			ref_notif_cap_button_label(copy, 12);
+			g_object_set_data(G_OBJECT(copy), "notif-id", GUINT_TO_POINTER(n->id));
+			g_signal_connect(copy, "clicked", G_CALLBACK(on_notif_copy_clicked), app);
+			gtk_box_append(GTK_BOX(app->notify_actions_box), copy);
+			nbtn++;
+		}
+		gtk_widget_set_visible(app->notify_actions_box, nbtn > 0);
+	}
+	if (app->notify_reply_box) {
+		gtk_widget_set_visible(app->notify_reply_box, n->has_reply);
+		if (app->notify_reply_entry) {
+			gtk_editable_set_text(GTK_EDITABLE(app->notify_reply_entry), "");
+			gtk_entry_set_placeholder_text(GTK_ENTRY(app->notify_reply_entry),
+				n->reply_placeholder[0] ? n->reply_placeholder : TR("输入回复…", "Type a reply…"));
+		}
+		if (app->notify_reply_send) {
+			gtk_button_set_label(GTK_BUTTON(app->notify_reply_send),
+				n->reply_submit_label[0] ? n->reply_submit_label : TR("发送", "Send"));
+			ref_notif_cap_button_label(app->notify_reply_send, 12);
+		}
+	}
+	notif_ui_update_countdown(app);
+}
+
+static void notif_dismiss(struct bar_app *app, guint32 id, guint32 reason) {
+	if (!app || !app->notifications) return;
+	guint idx = 0;
+	bool found = false;
+	for (guint i = 0; i < app->notifications->len; i++) {
+		struct kasumi_notif *n = g_ptr_array_index(app->notifications, i);
+		if (n && n->id == id) {
+			idx = i;
+			found = true;
+			break;
+		}
+	}
+	if (!found) return;
+	notif_emit_signal(app, "NotificationClosed", g_variant_new("(uu)", id, reason));
+	g_ptr_array_remove_index(app->notifications, idx);
+	if (app->shown_notif_id == id) {
+		struct kasumi_notif *next = notif_newest(app);
+		app->shown_notif_id = next ? next->id : 0;
+		if (next) notif_show_newest(app);
+		else notif_finish(app);
+	}
+}
+
+static void notif_finish(struct bar_app *app) {
+	app->shown_notif_id = 0;
+	app->notif_current_has_reply = false;
+	enum island_page prev = app->notif_prev_page;
+	app->notif_prev_page = ISLAND_NONE;
+	if (app->island_page == ISLAND_NOTIFY) {
+		if (prev != ISLAND_NONE && prev != ISLAND_NOTIFY) {
+			bool hover = app->notif_prev_opened_by_hover;
+			app->notif_prev_opened_by_hover = false;
+			show_island(app, prev, NULL);
+			if (hover) {
+				app->island_opened_by_hover = true;
+				island_schedule_leave(app);
+			}
+		} else {
+			app->notif_prev_opened_by_hover = false;
+			hide_island(app);
+		}
+		if (!app->island_pinned) ipc_send(app, "RESTORE_FOCUS\n");
+	}
+}
+
+static void notif_show_newest(struct bar_app *app) {
+	if (call_card_visible(app)) return;
+	struct kasumi_notif *n = notif_newest(app);
+	if (!n) {
+		notif_finish(app);
+		return;
+	}
+	bool from_device = (app->island_page == ISLAND_DEVICE);
+	if (from_device) {
+		device_events_cancel(app);
+		app->device_prev_page = ISLAND_NONE;
+		app->device_prev_opened_by_hover = false;
+	}
+	app->shown_notif_id = n->id;
+	app->notif_current_has_reply = n->has_reply;
+	if (app->island_fs_hidden) return;
+	if (from_device) {
+		app->notif_prev_page = ISLAND_NONE;
+		app->notif_prev_opened_by_hover = false;
+	} else if (app->island_page != ISLAND_NOTIFY &&
+			(app->island_phase == ANIM_OPEN || app->island_phase == ANIM_OPENING)) {
+		app->notif_prev_page = app->island_page;
+		app->notif_prev_opened_by_hover = app->island_opened_by_hover;
+	} else if (app->island_phase == ANIM_HIDDEN || app->island_phase == ANIM_CLOSING) {
+		app->notif_prev_page = ISLAND_NONE;
+		app->notif_prev_opened_by_hover = false;
+	}
+	notif_ui_rebuild(app);
+	show_island(app, ISLAND_NOTIFY, NULL);
+}
+
+static void notifications_dismiss_current(struct bar_app *app) {
+	if (app && app->shown_notif_id) notif_dismiss(app, app->shown_notif_id, 2);
+}
+
+static void notifications_tick(struct bar_app *app) {
+	if (!app || !app->notifications) return;
+	gint64 now = g_get_monotonic_time();
+	for (;;) {
+		guint32 expired_id = 0;
+		for (guint i = 0; i < app->notifications->len; i++) {
+			struct kasumi_notif *n = g_ptr_array_index(app->notifications, i);
+			if (n && n->expire_us > 0 && now >= n->expire_us) {
+				expired_id = n->id;
+				break;
+			}
+		}
+		if (expired_id == 0) break;
+		notif_dismiss(app, expired_id, 1);
+	}
+	notif_ui_update_countdown(app);
+}
+
+static guint32 notifications_add(struct bar_app *app, const char *app_name,
+		guint32 replaces_id, const char *app_icon, const char *summary,
+		const char *body, GVariant *actions, GVariant *hints,
+		gint32 expire_timeout) {
+	if (!app->notifications) {
+		app->notifications = g_ptr_array_new_with_free_func(notif_free);
+	}
+	guint32 id = replaces_id ? replaces_id : ++app->next_notif_id;
+	if (id == 0) id = ++app->next_notif_id;
+	if (id > app->next_notif_id) app->next_notif_id = id;
+	if (replaces_id) {
+		for (guint i = 0; i < app->notifications->len; i++) {
+			struct kasumi_notif *old = g_ptr_array_index(app->notifications, i);
+			if (old && old->id == replaces_id) {
+				g_ptr_array_remove_index(app->notifications, i);
+				break;
+			}
+		}
+	}
+	struct kasumi_notif *n = g_new0(struct kasumi_notif, 1);
+	n->id = id;
+	n->app_name = g_strdup(app_name ? app_name : "");
+	n->icon = g_strdup(app_icon ? app_icon : "");
+	n->summary = g_strdup(summary ? summary : "");
+	n->body = g_strdup(body ? body : "");
+	n->reply_placeholder = g_strdup("");
+	n->reply_submit_label = g_strdup("");
+	if (actions) {
+		gchar **acts = g_variant_dup_strv(actions, NULL);
+		for (int i = 0; acts && acts[i]; i += 2) {
+			const char *aid = acts[i];
+			const char *alabel = acts[i + 1] ? acts[i + 1] : acts[i];
+			n->action_ids = g_renew(char *, n->action_ids, n->n_actions + 1);
+			n->action_labels = g_renew(char *, n->action_labels, n->n_actions + 1);
+			n->action_ids[n->n_actions] = g_strdup(aid ? aid : "");
+			n->action_labels[n->n_actions] = g_strdup(alabel ? alabel : "");
+			if (aid && strcmp(aid, "inline-reply") == 0) n->has_reply = true;
+			n->n_actions++;
+		}
+		g_strfreev(acts);
+	}
+	if (hints) {
+		GVariantIter it;
+		g_variant_iter_init(&it, hints);
+		const char *key = NULL;
+		GVariant *val = NULL;
+		while (g_variant_iter_next(&it, "{&sv}", &key, &val)) {
+			if (g_variant_is_of_type(val, G_VARIANT_TYPE_STRING)) {
+				const char *s = g_variant_get_string(val, NULL);
+				if (strcmp(key, "x-kde-reply-placeholder-text") == 0) {
+					g_free(n->reply_placeholder);
+					n->reply_placeholder = g_strdup(s);
+				} else if (strcmp(key, "x-kde-reply-submit-button-text") == 0) {
+					g_free(n->reply_submit_label);
+					n->reply_submit_label = g_strdup(s);
+				} else if ((strcmp(key, "image-path") == 0 ||
+							strcmp(key, "image_path") == 0) && !n->icon[0]) {
+					g_free(n->icon);
+					n->icon = g_strdup(s);
+				} else if (strcmp(key, "desktop-entry") == 0 && !n->app_name[0]) {
+					g_free(n->app_name);
+					n->app_name = g_strdup(s);
+				}
+			}
+			g_variant_unref(val);
+			val = NULL;
+		}
+	}
+	gint32 exp = expire_timeout;
+	if (exp < 0) exp = 5000;
+	n->expire_us = (exp > 0) ? (g_get_monotonic_time() + (gint64)exp * 1000) : 0;
+	g_ptr_array_add(app->notifications, n);
+	bool started_call = call_try_start_from_notification(app, n);
+	if (!started_call && !call_card_visible(app)) notif_show_newest(app);
+	return id;
+}
+
+static void on_notif_method_call(GDBusConnection *conn, const gchar *sender,
+		const gchar *object_path, const gchar *interface_name,
+		const gchar *method_name, GVariant *parameters,
+		GDBusMethodInvocation *invocation, gpointer user_data) {
+	(void)conn;
+	(void)sender;
+	(void)object_path;
+	(void)interface_name;
+	struct bar_app *app = user_data;
+	if (strcmp(method_name, "Notify") == 0) {
+		const char *app_name = "";
+		const char *app_icon = "";
+		const char *summary = "";
+		const char *body = "";
+		guint32 replaces_id = 0;
+		gint32 expire_timeout = -1;
+		GVariant *actions = NULL;
+		GVariant *hints = NULL;
+		g_variant_get(parameters, "(&su&s&s&s@as@a{sv}i)",
+			&app_name, &replaces_id, &app_icon, &summary, &body,
+			&actions, &hints, &expire_timeout);
+		guint32 id = notifications_add(app, app_name, replaces_id, app_icon,
+			summary, body, actions, hints, expire_timeout);
+		if (actions) g_variant_unref(actions);
+		if (hints) g_variant_unref(hints);
+		g_dbus_method_invocation_return_value(invocation, g_variant_new("(u)", id));
+	} else if (strcmp(method_name, "CloseNotification") == 0) {
+		guint32 id = 0;
+		g_variant_get(parameters, "(u)", &id);
+		notif_dismiss(app, id, 3);
+		g_dbus_method_invocation_return_value(invocation, NULL);
+	} else if (strcmp(method_name, "GetCapabilities") == 0) {
+		const gchar *caps[] = {
+			"body", "actions", "icon-static", "inline-reply", NULL
+		};
+		g_dbus_method_invocation_return_value(invocation, g_variant_new("(^as)", caps));
+	} else if (strcmp(method_name, "GetServerInformation") == 0) {
+		g_dbus_method_invocation_return_value(invocation,
+			g_variant_new("(ssss)", "kasumi", "SH70", "1.0", "1.2"));
+	} else {
+		g_dbus_method_invocation_return_dbus_error(invocation,
+			"org.freedesktop.DBus.Error.UnknownMethod", "Unknown method");
+	}
+}
+
+static const GDBusInterfaceVTable notif_vtable = {
+	.method_call = on_notif_method_call,
+};
+
+static const char notif_introspection_xml[] =
+	"<node>"
+	"<interface name='org.freedesktop.Notifications'>"
+	"<method name='Notify'>"
+	"<arg type='s' name='app_name' direction='in'/>"
+	"<arg type='u' name='replaces_id' direction='in'/>"
+	"<arg type='s' name='app_icon' direction='in'/>"
+	"<arg type='s' name='summary' direction='in'/>"
+	"<arg type='s' name='body' direction='in'/>"
+	"<arg type='as' name='actions' direction='in'/>"
+	"<arg type='a{sv}' name='hints' direction='in'/>"
+	"<arg type='i' name='expire_timeout' direction='in'/>"
+	"<arg type='u' name='id' direction='out'/>"
+	"</method>"
+	"<method name='CloseNotification'>"
+	"<arg type='u' name='id' direction='in'/>"
+	"</method>"
+	"<method name='GetCapabilities'>"
+	"<arg type='as' name='capabilities' direction='out'/>"
+	"</method>"
+	"<method name='GetServerInformation'>"
+	"<arg type='s' name='name' direction='out'/>"
+	"<arg type='s' name='vendor' direction='out'/>"
+	"<arg type='s' name='version' direction='out'/>"
+	"<arg type='s' name='spec_version' direction='out'/>"
+	"</method>"
+	"<signal name='NotificationClosed'>"
+	"<arg type='u' name='id'/>"
+	"<arg type='u' name='reason'/>"
+	"</signal>"
+	"<signal name='ActionInvoked'>"
+	"<arg type='u' name='id'/>"
+	"<arg type='s' name='action_key'/>"
+	"</signal>"
+	"<signal name='NotificationReplied'>"
+	"<arg type='u' name='id'/>"
+	"<arg type='s' name='text'/>"
+	"</signal>"
+	"</interface>"
+	"</node>";
+
+static void on_notif_bus_acquired(GDBusConnection *conn, const gchar *name,
+		gpointer user_data) {
+	(void)name;
+	struct bar_app *app = user_data;
+	GError *err = NULL;
+	GDBusNodeInfo *info = g_dbus_node_info_new_for_xml(notif_introspection_xml, &err);
+	if (!info) {
+		if (err) g_error_free(err);
+		return;
+	}
+	app->notif_conn = g_object_ref(conn);
+	app->notif_reg_id = g_dbus_connection_register_object(conn,
+		"/org/freedesktop/Notifications", info->interfaces[0],
+		&notif_vtable, app, NULL, &err);
+	app->notif_server_ready = (app->notif_reg_id != 0);
+	g_dbus_node_info_unref(info);
+	if (err) g_clear_error(&err);
+}
+
+static void on_notif_name_acquired(GDBusConnection *conn, const gchar *name,
+		gpointer user_data) {
+	(void)conn;
+	(void)name;
+	struct bar_app *app = user_data;
+	app->notif_name_owned = true;
+}
+
+static void on_notif_name_lost(GDBusConnection *conn, const gchar *name,
+		gpointer user_data) {
+	(void)conn;
+	(void)name;
+	struct bar_app *app = user_data;
+	app->notif_name_owned = false;
+}
+
+static void notif_server_init(struct bar_app *app) {
+	app->notif_bus_id = g_bus_own_name(G_BUS_TYPE_SESSION,
+		"org.freedesktop.Notifications", G_BUS_NAME_OWNER_FLAGS_NONE,
+		on_notif_bus_acquired, on_notif_name_acquired, on_notif_name_lost,
+		app, NULL);
+}
+
+/* --- Incoming calls (notification actions + PipeWire stream heuristic) --- */
+
+static const char *const CALL_APP_PATTERNS[] = {
+	"signal", "telegram", "whatsapp", NULL
+};
+static const char *const CALL_ACCEPT_WORDS[] = {
+	"accept", "answer", "接听", "接聽", "kabul", "cevapla", NULL
+};
+static const char *const CALL_DECLINE_WORDS[] = {
+	"decline", "reject", "hangup", "拒接", "挂断", "挂斷", "拒绝", "拒絕",
+	"reddet", "kapat", NULL
+};
+static const char *const CALL_CONTEXT_WORDS[] = {
+	"call", "calling", "ringing", "来电", "來電", "通话", "通話",
+	"语音", "語音", "arama", NULL
+};
+
+static bool call_match_words(const char *haystack, const char *const *words) {
+	if (!haystack) return false;
+	char *low = g_utf8_strdown(haystack, -1);
+	bool hit = false;
+	for (int i = 0; words && words[i]; i++) {
+		if (strstr(low, words[i])) {
+			hit = true;
+			break;
+		}
+	}
+	g_free(low);
+	return hit;
+}
+
+static bool call_notification_matches(struct kasumi_notif *n, char *accept,
+		size_t asz, char *decline, size_t dsz) {
+	accept[0] = '\0';
+	decline[0] = '\0';
+	if (!n || n->n_actions <= 0) return false;
+	if (!call_match_words(n->app_name, CALL_APP_PATTERNS)) return false;
+	bool action_says_call = false;
+	for (int i = 0; i < n->n_actions; i++) {
+		GString *hay = g_string_new(n->action_ids[i]);
+		g_string_append_c(hay, ' ');
+		g_string_append(hay, n->action_labels[i]);
+		bool acc = call_match_words(hay->str, CALL_ACCEPT_WORDS);
+		bool dec = call_match_words(hay->str, CALL_DECLINE_WORDS);
+		if (acc || dec) action_says_call = true;
+		if (acc && !accept[0]) g_strlcpy(accept, n->action_ids[i], asz);
+		else if (dec && !decline[0]) g_strlcpy(decline, n->action_ids[i], dsz);
+		g_string_free(hay, TRUE);
+	}
+	bool context = call_match_words(n->summary, CALL_CONTEXT_WORDS) ||
+		call_match_words(n->body, CALL_CONTEXT_WORDS);
+	if (!action_says_call && !context) return false;
+	if (!accept[0] && !decline[0]) {
+		if (n->n_actions >= 2) {
+			g_strlcpy(accept, n->action_ids[0], asz);
+			g_strlcpy(decline, n->action_ids[1], dsz);
+		} else if (n->n_actions == 1) {
+			g_strlcpy(decline, n->action_ids[0], dsz);
+		}
+	}
+	return true;
+}
+
+static bool call_is_ongoing(struct bar_app *app) {
+	return app && (app->call_ringing || app->call_answering || app->call_active);
+}
+
+static bool call_card_visible(struct bar_app *app) {
+	return call_is_ongoing(app) && !app->call_dismissed;
+}
+
+static gboolean on_call_card_tick(GtkWidget *widget, GdkFrameClock *clock,
+		gpointer data) {
+	(void)widget;
+	struct bar_app *app = data;
+	gint64 now = gdk_frame_clock_get_frame_time(clock);
+	if (app->call_last_us > 0) {
+		double dt = (double)(now - app->call_last_us) / 1000000.0;
+		if (dt > 0.0 && dt < 0.5) app->call_phase += dt;
+	}
+	app->call_last_us = now;
+	if (app->call_page) gtk_widget_queue_draw(app->call_page);
+	return G_SOURCE_CONTINUE;
+}
+
+static void call_tick_ensure(struct bar_app *app) {
+	if (app->call_tick_id == 0 && app->call_page) {
+		app->call_last_us = 0;
+		app->call_tick_id = gtk_widget_add_tick_callback(app->call_page,
+			on_call_card_tick, app, NULL);
+	}
+}
+
+static void call_tick_stop(struct bar_app *app) {
+	if (app->call_tick_id && app->call_page) {
+		gtk_widget_remove_tick_callback(app->call_page, app->call_tick_id);
+	}
+	app->call_tick_id = 0;
+}
+
+static void call_enter_page(struct bar_app *app) {
+	if (!app) return;
+	if (app->island_page == ISLAND_NOTIFY) {
+		app->shown_notif_id = 0;
+		app->notif_prev_page = ISLAND_NONE;
+		app->notif_prev_opened_by_hover = false;
+		app->call_prev_page = ISLAND_NONE;
+		app->call_prev_opened_by_hover = false;
+	} else if (app->island_page == ISLAND_DEVICE) {
+		device_events_cancel(app);
+		app->device_prev_page = ISLAND_NONE;
+		app->device_prev_opened_by_hover = false;
+		app->call_prev_page = ISLAND_NONE;
+		app->call_prev_opened_by_hover = false;
+	} else if (app->island_page != ISLAND_CALL) {
+		if (app->island_phase == ANIM_OPEN || app->island_phase == ANIM_OPENING) {
+			app->call_prev_page = app->island_page;
+			app->call_prev_opened_by_hover = app->island_opened_by_hover;
+		} else if (app->island_phase == ANIM_HIDDEN || app->island_phase == ANIM_CLOSING) {
+			app->call_prev_page = ISLAND_NONE;
+			app->call_prev_opened_by_hover = false;
+		}
+	}
+	call_tick_ensure(app);
+	show_island(app, ISLAND_CALL, NULL);
+}
+
+static void call_finish(struct bar_app *app) {
+	if (!app) return;
+	if (app->call_notif_id) {
+		guint32 id = app->call_notif_id;
+		app->call_notif_id = 0;
+		notif_dismiss(app, id, 2);
+	}
+	app->call_ringing = false;
+	app->call_answering = false;
+	app->call_active = false;
+	app->call_dismissed = false;
+	app->call_app[0] = '\0';
+	app->call_title[0] = '\0';
+	app->call_accept_id[0] = '\0';
+	app->call_decline_id[0] = '\0';
+	app->call_ring_deadline = 0;
+	app->call_connect_deadline = 0;
+	app->call_start_us = 0;
+	call_tick_stop(app);
+	if (app->island_page == ISLAND_CALL) {
+		enum island_page prev = app->call_prev_page;
+		bool hover = app->call_prev_opened_by_hover;
+		app->call_prev_page = ISLAND_NONE;
+		app->call_prev_opened_by_hover = false;
+		if (prev != ISLAND_NONE && prev != ISLAND_CALL &&
+				prev != ISLAND_NOTIFY && prev != ISLAND_DEVICE) {
+			show_island(app, prev, NULL);
+			if (hover) {
+				app->island_opened_by_hover = true;
+				island_schedule_leave(app);
+			}
+		} else {
+			hide_island(app);
+		}
+		ipc_send(app, "RESTORE_FOCUS\n");
+	}
+	if (app->call_page) gtk_widget_queue_draw(app->call_page);
+}
+
+static void call_answer(struct bar_app *app) {
+	if (!app || !app->call_ringing) return;
+	if (app->call_accept_id[0] && app->call_notif_id) {
+		notif_emit_signal(app, "ActionInvoked",
+			g_variant_new("(us)", app->call_notif_id, app->call_accept_id));
+	}
+	app->call_ringing = false;
+	app->call_answering = true;
+	app->call_ring_deadline = 0;
+	app->call_connect_deadline = g_get_monotonic_time() + 15 * G_USEC_PER_SEC;
+	call_enter_page(app);
+	if (app->call_page) gtk_widget_queue_draw(app->call_page);
+}
+
+static void call_reject(struct bar_app *app) {
+	if (!app) return;
+	if (app->call_decline_id[0] && app->call_notif_id) {
+		notif_emit_signal(app, "ActionInvoked",
+			g_variant_new("(us)", app->call_notif_id, app->call_decline_id));
+	}
+	call_finish(app);
+}
+
+static void call_dismiss_card(struct bar_app *app) {
+	if (!app || !call_is_ongoing(app)) return;
+	app->call_ringing = false;
+	app->call_answering = false;
+	app->call_ring_deadline = 0;
+	app->call_connect_deadline = 0;
+	app->call_dismissed = true;
+	if (app->call_notif_id) {
+		guint32 id = app->call_notif_id;
+		app->call_notif_id = 0;
+		notif_dismiss(app, id, 2);
+	}
+	call_tick_stop(app);
+	if (app->island_page == ISLAND_CALL) {
+		enum island_page prev = app->call_prev_page;
+		bool hover = app->call_prev_opened_by_hover;
+		app->call_prev_page = ISLAND_NONE;
+		app->call_prev_opened_by_hover = false;
+		if (prev != ISLAND_NONE && prev != ISLAND_CALL &&
+				prev != ISLAND_NOTIFY && prev != ISLAND_DEVICE) {
+			show_island(app, prev, NULL);
+			if (hover) {
+				app->island_opened_by_hover = true;
+				island_schedule_leave(app);
+			}
+		} else {
+			hide_island(app);
+		}
+	}
+}
+
+static void call_tick(struct bar_app *app) {
+	if (!app) return;
+	gint64 now = g_get_monotonic_time();
+	if (app->call_ringing && app->call_ring_deadline > 0 &&
+			now >= app->call_ring_deadline && !app->call_active) {
+		call_finish(app);
+		return;
+	}
+	if (app->call_answering && app->call_connect_deadline > 0 &&
+			now >= app->call_connect_deadline && !app->call_active) {
+		call_finish(app);
+		return;
+	}
+	if (app->island_page == ISLAND_CALL && app->call_page) {
+		gtk_widget_queue_draw(app->call_page);
+	}
+}
+
+static bool call_try_start_from_notification(struct bar_app *app,
+		struct kasumi_notif *n) {
+	if (!app || !n) return false;
+	char accept[160] = {0}, decline[160] = {0};
+	if (!call_notification_matches(n, accept, sizeof(accept), decline, sizeof(decline))) {
+		return false;
+	}
+	if (call_is_ongoing(app)) return true;
+	app->call_ringing = true;
+	app->call_answering = false;
+	app->call_active = false;
+	app->call_dismissed = false;
+	app->call_start_us = 0;
+	app->call_notif_id = n->id;
+	n->expire_us = 0;
+	g_strlcpy(app->call_app, n->app_name, sizeof(app->call_app));
+	g_strlcpy(app->call_title, n->summary, sizeof(app->call_title));
+	g_strlcpy(app->call_accept_id, accept, sizeof(app->call_accept_id));
+	g_strlcpy(app->call_decline_id, decline, sizeof(app->call_decline_id));
+	app->call_ring_deadline = g_get_monotonic_time() + 35 * G_USEC_PER_SEC;
+	app->call_connect_deadline = 0;
+	call_enter_page(app);
+	if (app->call_page) gtk_widget_queue_draw(app->call_page);
+	return true;
+}
+
+static void call_update_pipewire(struct bar_app *app, const char *app_name) {
+	if (!app) return;
+	bool now_active = app_name && app_name[0];
+	bool old_active = app->call_active;
+	if (now_active) {
+		bool state_changed = app->call_ringing || app->call_answering;
+		app->call_ringing = false;
+		app->call_answering = false;
+		app->call_ring_deadline = 0;
+		app->call_connect_deadline = 0;
+		app->call_active = true;
+		if (!old_active) {
+			app->call_dismissed = false;
+			app->call_start_us = g_get_monotonic_time();
+			if (!app->call_app[0]) {
+				g_strlcpy(app->call_app, app_name, sizeof(app->call_app));
+				if (app->call_app[0]) {
+					app->call_app[0] = (char)g_ascii_toupper(app->call_app[0]);
+				}
+			}
+			if (!app->call_title[0]) {
+				g_strlcpy(app->call_title, TR("语音通话", "Voice call"),
+					sizeof(app->call_title));
+			}
+			call_enter_page(app);
+		} else if (state_changed) {
+			call_enter_page(app);
+		} else if (call_card_visible(app) && app->island_page != ISLAND_CALL) {
+			call_enter_page(app);
+		}
+		if (app->call_page) gtk_widget_queue_draw(app->call_page);
+	} else if (old_active) {
+		app->call_active = false;
+		call_finish(app);
+	}
+}
+
+static void on_call_card_pressed(GtkGestureClick *gesture, int n_press,
+		double x, double y, gpointer data) {
+	(void)gesture;
+	(void)n_press;
+	struct bar_app *app = data;
+	if (!app || !app->call_page) return;
+	double w = (double)gtk_widget_get_width(app->call_page);
+	double h = (double)gtk_widget_get_height(app->call_page);
+	if (w < 40.0 || h < 40.0) return;
+	if (x >= w - 44.0 && y <= 40.0) {
+		call_dismiss_card(app);
+		return;
+	}
+	bool big = app->call_ringing && !app->call_answering;
+	if (!big) return;
+	double ax = w * 0.5 - 52.0;
+	double dx = w * 0.5 + 52.0;
+	double by = h - 64.0;
+	double dax = x - ax, day = y - by;
+	double ddx = x - dx, ddy = y - by;
+	if (dax * dax + day * day <= 28.0 * 28.0) {
+		if (app->call_accept_id[0]) call_answer(app);
+	} else if (ddx * ddx + ddy * ddy <= 28.0 * 28.0) {
+		if (app->call_decline_id[0]) call_reject(app);
+	}
+}
+
+/* --- Privacy indicators: microphone / camera on/off cards --- */
+
+struct device_event {
+	int type; /* 1 = microphone, 2 = camera */
+	bool on;
+};
+
+static void device_event_free(gpointer data) {
+	g_free(data);
+}
+
+static void device_events_clear(struct bar_app *app) {
+	if (app && app->device_events) g_ptr_array_set_size(app->device_events, 0);
+}
+
+static void device_events_cancel(struct bar_app *app) {
+	if (!app) return;
+	app->device_event_active = false;
+	app->device_event_until_us = 0;
+	device_events_clear(app);
+}
+
+static void device_event_present_next(struct bar_app *app) {
+	if (app->device_event_active) return;
+	if (!app->device_events || app->device_events->len == 0) return;
+	if (app->island_fs_hidden) {
+		device_events_clear(app);
+		return;
+	}
+	struct device_event *ev = g_ptr_array_steal_index(app->device_events, 0);
+	if (!ev) return;
+	app->device_event_active = true;
+	app->device_event_type = ev->type;
+	app->device_event_on = ev->on;
+	g_free(ev);
+	app->device_event_until_us = g_get_monotonic_time() + 2800 * 1000;
+	bool from_notify = (app->island_page == ISLAND_NOTIFY);
+	if (from_notify) {
+		app->shown_notif_id = 0;
+		app->notif_prev_page = ISLAND_NONE;
+		app->notif_prev_opened_by_hover = false;
+		app->device_prev_page = ISLAND_NONE;
+		app->device_prev_opened_by_hover = false;
+	} else if (app->island_page != ISLAND_DEVICE &&
+			(app->island_phase == ANIM_OPEN || app->island_phase == ANIM_OPENING)) {
+		app->device_prev_page = app->island_page;
+		app->device_prev_opened_by_hover = app->island_opened_by_hover;
+	} else if (app->island_phase == ANIM_HIDDEN || app->island_phase == ANIM_CLOSING) {
+		app->device_prev_page = ISLAND_NONE;
+		app->device_prev_opened_by_hover = false;
+	}
+	if (app->device_page) gtk_widget_queue_draw(app->device_page);
+	show_island(app, ISLAND_DEVICE, NULL);
+}
+
+static void device_event_push(struct bar_app *app, int type, bool on) {
+	if (!app) return;
+	if (call_card_visible(app)) return;
+	if (!app->device_events) {
+		app->device_events = g_ptr_array_new_with_free_func(device_event_free);
+	}
+	struct device_event *ev = g_new0(struct device_event, 1);
+	ev->type = type;
+	ev->on = on;
+	g_ptr_array_add(app->device_events, ev);
+	while (app->device_events->len > 8) {
+		g_ptr_array_remove_index(app->device_events, 0);
+	}
+	if (!app->device_event_active) device_event_present_next(app);
+}
+
+static void device_event_finish(struct bar_app *app) {
+	app->device_event_active = false;
+	app->device_event_until_us = 0;
+	if (app->island_fs_hidden) {
+		device_events_clear(app);
+		app->device_prev_page = ISLAND_NONE;
+		app->device_prev_opened_by_hover = false;
+		if (app->island_page == ISLAND_DEVICE) hide_island(app);
+		return;
+	}
+	if (app->device_events && app->device_events->len > 0) {
+		device_event_present_next(app);
+		return;
+	}
+	enum island_page prev = app->device_prev_page;
+	bool hover = app->device_prev_opened_by_hover;
+	app->device_prev_page = ISLAND_NONE;
+	app->device_prev_opened_by_hover = false;
+	if (prev != ISLAND_NONE && prev != ISLAND_DEVICE && prev != ISLAND_NOTIFY) {
+		show_island(app, prev, NULL);
+		if (hover) {
+			app->island_opened_by_hover = true;
+			island_schedule_leave(app);
+		}
+	} else if (app->island_page == ISLAND_DEVICE) {
+		hide_island(app);
+	}
+}
+
+static void device_events_tick(struct bar_app *app) {
+	if (!app || !app->device_event_active) return;
+	if (g_get_monotonic_time() < app->device_event_until_us) return;
+	device_event_finish(app);
+}
+
+static void device_event_dismiss_current(struct bar_app *app) {
+	if (!app || !app->device_event_active) return;
+	device_events_clear(app);
+	device_event_finish(app);
+}
+
+/* --- Per-app volume mixer (PipeWire/PulseAudio sink inputs) --- */
+
+struct app_stream {
+	char name[80];
+	char binary[80];
+	char indexes[192];
+	int volume;
+	bool muted;
+	bool active;
+};
+
+static void app_stream_free(gpointer data) {
+	g_free(data);
+}
+
+static void on_app_mixer_done(GObject *src, GAsyncResult *res, gpointer user_data) {
+	struct bar_app *app = user_data;
+	app->mixer_busy = false;
+	char *out = NULL;
+	if (!g_subprocess_communicate_utf8_finish(G_SUBPROCESS(src), res, &out, NULL, NULL) ||
+			!out) {
+		g_free(out);
+		return;
+	}
+	if (app->mixer_drag_row >= 0) {
+		g_free(out);
+		return;
+	}
+	GPtrArray *new_list = g_ptr_array_new_with_free_func(app_stream_free);
+	char **lines = g_strsplit(out, "\n", -1);
+	for (int i = 0; lines && lines[i]; i++) {
+		if (!lines[i][0]) continue;
+		char **cols = g_strsplit(lines[i], "\t", 6);
+		if (cols && g_strv_length(cols) >= 5) {
+			const char *idx = cols[0];
+			const char *name = cols[1][0] ? cols[1] : "?";
+			int vol = atoi(cols[2]);
+			bool muted = strcmp(cols[3], "yes") == 0;
+			bool active = strcmp(cols[4], "no") == 0;
+			struct app_stream *s = NULL;
+			for (guint k = 0; k < new_list->len; k++) {
+				struct app_stream *cand = g_ptr_array_index(new_list, k);
+				if (strcmp(cand->name, name) == 0) {
+					s = cand;
+					break;
+				}
+			}
+			if (!s) {
+				s = g_new0(struct app_stream, 1);
+				g_strlcpy(s->name, name, sizeof(s->name));
+				if (cols[5] && cols[5][0]) {
+					g_strlcpy(s->binary, cols[5], sizeof(s->binary));
+				}
+				s->volume = vol;
+				s->muted = muted;
+				s->active = active;
+				g_ptr_array_add(new_list, s);
+			} else {
+				if (vol > s->volume) s->volume = vol;
+				s->muted = s->muted && muted;
+				s->active = s->active || active;
+			}
+			if (idx[0]) {
+				size_t used = strlen(s->indexes);
+				size_t need = strlen(idx) + (used ? 1 : 0);
+				if (used + need < sizeof(s->indexes)) {
+					if (used) strcat(s->indexes, " ");
+					strcat(s->indexes, idx);
+				}
+			}
+		}
+		g_strfreev(cols);
+	}
+	g_strfreev(lines);
+	g_free(out);
+	if (app->app_streams) g_ptr_array_unref(app->app_streams);
+	app->app_streams = new_list;
+	if (app->hub_media_area) gtk_widget_queue_draw(app->hub_media_area);
+}
+
+static void app_mixer_poll(struct bar_app *app) {
+	if (app->mixer_busy) return;
+	const char *cmd =
+		"pactl list sink-inputs 2>/dev/null | awk '"
+		"function unq(s){sub(/^[^=]*= \"/,\"\",s); sub(/\"$/,\"\",s); return s} "
+		"function emit(){if(idx==\"\")return; if(name==\"\")name=bin; if(name==\"\")name=\"?\"; "
+		"printf \"%s\\t%s\\t%d\\t%s\\t%s\\t%s\\n\",idx,name,vol,mute,cork,bin; idx=\"\"} "
+		"/^Sink Input #/{emit(); idx=substr($3,2); name=\"\"; bin=\"\"; vol=0; mute=\"no\"; cork=\"no\"; next} "
+		"idx==\"\"{next} "
+		"/^[[:space:]]*Corked:/{cork=$2; next} "
+		"/^[[:space:]]*Mute:/{mute=$2; next} "
+		"/^[[:space:]]*Volume:/{if(match($0,/[0-9]+%/))vol=substr($0,RSTART,RLENGTH-1); next} "
+		"/application\\.name = /{name=unq($0); next} "
+		"/application\\.process\\.binary = /{bin=unq($0); next} "
+		"END{emit()}'";
+	const char *const argv[] = {"/bin/sh", "-c", cmd, NULL};
+	GSubprocess *proc = g_subprocess_newv(argv,
+		G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL);
+	if (!proc) return;
+	app->mixer_busy = true;
+	g_subprocess_communicate_utf8_async(proc, NULL, NULL, on_app_mixer_done, app);
+	g_object_unref(proc);
+}
+
+static void app_mixer_apply_volume(struct bar_app *app, struct app_stream *s,
+		int pct, bool force) {
+	if (!s) return;
+	pct = clamp_int(pct, 0, 100);
+	s->volume = pct;
+	if (!force) {
+		gint64 now = g_get_monotonic_time();
+		if (now - app->mixer_last_cmd_us < 120000) return;
+		app->mixer_last_cmd_us = now;
+	} else {
+		app->mixer_last_cmd_us = g_get_monotonic_time();
+	}
+	char pctbuf[16];
+	snprintf(pctbuf, sizeof(pctbuf), "%d%%", pct);
+	char *copy = g_strdup(s->indexes);
+	for (char *tok = strtok(copy, " "); tok; tok = strtok(NULL, " ")) {
+		if (!tok[0]) continue;
+		bool digits = true;
+		for (const char *p = tok; *p; p++) {
+			if (!g_ascii_isdigit(*p)) {
+				digits = false;
+				break;
+			}
+		}
+		if (!digits) continue;
+		const char *argv[] = {"pactl", "set-sink-input-volume", tok, pctbuf, NULL};
+		run_fire_and_forget(argv);
+	}
+	g_free(copy);
+	if (app->hub_media_area) gtk_widget_queue_draw(app->hub_media_area);
+}
+
+static void app_mixer_apply_mute(struct bar_app *app, struct app_stream *s, bool muted) {
+	if (!s) return;
+	s->muted = muted;
+	char *copy = g_strdup(s->indexes);
+	for (char *tok = strtok(copy, " "); tok; tok = strtok(NULL, " ")) {
+		if (!tok[0]) continue;
+		bool digits = true;
+		for (const char *p = tok; *p; p++) {
+			if (!g_ascii_isdigit(*p)) {
+				digits = false;
+				break;
+			}
+		}
+		if (!digits) continue;
+		const char *argv[] = {"pactl", "set-sink-input-mute", tok,
+			muted ? "1" : "0", NULL};
+		run_fire_and_forget(argv);
+	}
+	g_free(copy);
+	if (app->hub_media_area) gtk_widget_queue_draw(app->hub_media_area);
+}
+
+static int di_mixer_row_at(struct bar_app *app, double y) {
+	if (!app || app->media_panel_mode != 1 || !app->app_streams) return -1;
+	double row_y = 54.0, row_h = 44.0;
+	if (y < row_y) return -1;
+	int idx = (int)((y - row_y) / row_h);
+	int h = app->hub_media_area ? gtk_widget_get_height(app->hub_media_area) : 0;
+	int max_rows = (int)(((double)h - row_y - 12.0) / row_h);
+	if (max_rows < 1) max_rows = 1;
+	if (idx < 0 || idx >= max_rows) return -1;
+	if (idx >= (int)app->app_streams->len) return -1;
+	return idx;
+}
+
+static void di_mixer_press(struct bar_app *app, double x, double y) {
+	app->mixer_drag_row = -1;
+	int idx = di_mixer_row_at(app, y);
+	if (idx < 0) return;
+	struct app_stream *s = g_ptr_array_index(app->app_streams, idx);
+	int w = app->hub_media_area ? gtk_widget_get_width(app->hub_media_area) : 0;
+	if (w <= 0) return;
+	if (x >= (double)w - 60.0 && x <= (double)w - 14.0) {
+		app_mixer_apply_mute(app, s, !s->muted);
+		return;
+	}
+	double bx = 212.0, bw = fmax(60.0, (double)w - bx - 112.0);
+	if (x >= bx - 8.0 && x <= bx + bw + 8.0) {
+		double frac = clamp_d((x - bx) / bw, 0.0, 1.0);
+		app->mixer_drag_row = idx;
+		app_mixer_apply_volume(app, s, (int)lround(frac * 100.0), true);
+	}
+}
+
+static void di_mixer_drag(struct bar_app *app, double x) {
+	if (app->mixer_drag_row < 0 || !app->app_streams ||
+			app->mixer_drag_row >= (int)app->app_streams->len) {
+		return;
+	}
+	int w = app->hub_media_area ? gtk_widget_get_width(app->hub_media_area) : 0;
+	if (w <= 0) return;
+	double frac = clamp_d((x - 206.0) / ((double)w - 92.0 - 206.0), 0.0, 1.0);
+	struct app_stream *s = g_ptr_array_index(app->app_streams, app->mixer_drag_row);
+	app_mixer_apply_volume(app, s, (int)lround(frac * 100.0), false);
+}
+
+static void di_mixer_drag_end(struct bar_app *app) {
+	if (app->mixer_drag_row < 0) return;
+	if (app->app_streams && app->mixer_drag_row < (int)app->app_streams->len) {
+		struct app_stream *s = g_ptr_array_index(app->app_streams, app->mixer_drag_row);
+		app_mixer_apply_volume(app, s, s->volume, true);
+	}
+	app->mixer_drag_row = -1;
+}
+
+/* --- Up-next play queue (MPRIS TrackList, via GDBus) --- */
+
+struct queue_track {
+	char id[160];
+	char title[200];
+	char artist[160];
+};
+
+struct queue_result {
+	bool supported;
+	GPtrArray *tracks;
+};
+
+struct queue_job {
+	char player[128];
+};
+
+static void queue_result_free(gpointer data) {
+	struct queue_result *r = data;
+	if (!r) return;
+	if (r->tracks) g_ptr_array_unref(r->tracks);
+	g_free(r);
+}
+
+static void queue_fetch_thread(GTask *task, gpointer source, gpointer task_data,
+		GCancellable *cancellable) {
+	(void)source;
+	struct queue_job *job = task_data;
+	struct queue_result *result = g_new0(struct queue_result, 1);
+	result->supported = false;
+	result->tracks = g_ptr_array_new_with_free_func(g_free);
+	GError *err = NULL;
+	GDBusConnection *conn = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &err);
+	if (!conn) {
+		if (err) g_error_free(err);
+		g_task_return_pointer(task, result, queue_result_free);
+		return;
+	}
+	char *bus = g_strdup_printf("org.mpris.MediaPlayer2.%s", job->player);
+	GVariant *res = g_dbus_connection_call_sync(conn, bus, "/org/mpris/MediaPlayer2",
+		"org.freedesktop.DBus.Properties", "Get",
+		g_variant_new("(ss)", "org.mpris.MediaPlayer2", "HasTrackList"),
+		G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NONE, 1000, cancellable, &err);
+	bool has_list = false;
+	if (res) {
+		GVariant *v = NULL;
+		g_variant_get(res, "(v)", &v);
+		if (v && g_variant_is_of_type(v, G_VARIANT_TYPE_BOOLEAN)) {
+			has_list = g_variant_get_boolean(v);
+		}
+		if (v) g_variant_unref(v);
+		g_variant_unref(res);
+	} else if (err) {
+		g_clear_error(&err);
+	}
+	result->supported = has_list;
+	if (has_list) {
+		res = g_dbus_connection_call_sync(conn, bus, "/org/mpris/MediaPlayer2",
+			"org.freedesktop.DBus.Properties", "Get",
+			g_variant_new("(ss)", "org.mpris.MediaPlayer2.TrackList", "Tracks"),
+			G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NONE, 1000, cancellable, &err);
+		const gchar **paths = NULL;
+		gsize npaths = 0;
+		GVariant *tracks_v = NULL;
+		if (res) {
+			g_variant_get(res, "(v)", &tracks_v);
+			if (tracks_v && g_variant_is_of_type(tracks_v, G_VARIANT_TYPE("ao"))) {
+				paths = g_variant_get_objv(tracks_v, &npaths);
+			}
+		} else if (err) {
+			g_clear_error(&err);
+		}
+		if (paths && npaths > 0) {
+			GVariantBuilder b;
+			g_variant_builder_init(&b, G_VARIANT_TYPE("ao"));
+			gsize upto = npaths < 50 ? npaths : 50;
+			for (gsize i = 0; i < upto; i++) {
+				g_variant_builder_add(&b, "o", paths[i]);
+			}
+			GVariant *ao = g_variant_builder_end(&b);
+			GVariant *children[1] = {ao};
+			GVariant *params = g_variant_new_tuple(children, 1);
+			GVariant *meta = g_dbus_connection_call_sync(conn, bus,
+				"/org/mpris/MediaPlayer2",
+				"org.mpris.MediaPlayer2.TrackList", "GetTracksMetadata",
+				params, G_VARIANT_TYPE("(aa{sv})"), G_DBUS_CALL_FLAGS_NONE,
+				2000, cancellable, &err);
+			if (meta) {
+				GVariant *arr = g_variant_get_child_value(meta, 0);
+				gsize n = g_variant_n_children(arr);
+				for (gsize i = 0; i < n; i++) {
+					GVariant *dict = g_variant_get_child_value(arr, i);
+					struct queue_track *t = g_new0(struct queue_track, 1);
+					GVariant *tv = g_variant_lookup_value(dict,
+						"xesam:title", G_VARIANT_TYPE_STRING);
+					if (tv) {
+						g_strlcpy(t->title, g_variant_get_string(tv, NULL),
+							sizeof(t->title));
+						g_variant_unref(tv);
+					}
+					GVariant *av = g_variant_lookup_value(dict,
+						"xesam:artist", G_VARIANT_TYPE("as"));
+					if (av) {
+						if (g_variant_n_children(av) > 0) {
+							GVariant *first = g_variant_get_child_value(av, 0);
+							if (first && g_variant_is_of_type(first,
+									G_VARIANT_TYPE_STRING)) {
+								g_strlcpy(t->artist,
+									g_variant_get_string(first, NULL),
+									sizeof(t->artist));
+							}
+							if (first) g_variant_unref(first);
+						}
+						g_variant_unref(av);
+					}
+					GVariant *iv = g_variant_lookup_value(dict,
+						"mpris:trackid", G_VARIANT_TYPE_OBJECT_PATH);
+					if (iv) {
+						g_strlcpy(t->id, g_variant_get_string(iv, NULL),
+							sizeof(t->id));
+						g_variant_unref(iv);
+					}
+					g_ptr_array_add(result->tracks, t);
+					g_variant_unref(dict);
+				}
+				g_variant_unref(arr);
+				g_variant_unref(meta);
+			} else if (err) {
+				g_clear_error(&err);
+			}
+		}
+		if (paths) g_free(paths);
+		if (tracks_v) g_variant_unref(tracks_v);
+		if (res) g_variant_unref(res);
+		/* Drop tracks that already played, keeping what comes after current. */
+		GVariant *mr = g_dbus_connection_call_sync(conn, bus,
+			"/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "Get",
+			g_variant_new("(ss)", "org.mpris.MediaPlayer2.Player", "Metadata"),
+			G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NONE, 1000, cancellable, &err);
+		if (mr) {
+			GVariant *mv = NULL;
+			g_variant_get(mr, "(v)", &mv);
+			char current[160] = {0};
+			if (mv && g_variant_is_of_type(mv, G_VARIANT_TYPE("a{sv}"))) {
+				GVariant *idv = g_variant_lookup_value(mv, "mpris:trackid",
+					G_VARIANT_TYPE_OBJECT_PATH);
+				if (idv) {
+					g_strlcpy(current, g_variant_get_string(idv, NULL),
+						sizeof(current));
+					g_variant_unref(idv);
+				}
+			}
+			if (mv) g_variant_unref(mv);
+			g_variant_unref(mr);
+			if (current[0]) {
+				for (guint i = 0; i < result->tracks->len; i++) {
+					struct queue_track *t = g_ptr_array_index(result->tracks, i);
+					if (strcmp(t->id, current) == 0) {
+						for (guint k = 0; k <= i; k++) {
+							g_ptr_array_remove_index(result->tracks, 0);
+						}
+						break;
+					}
+				}
+			}
+		} else if (err) {
+			g_clear_error(&err);
+		}
+	}
+	g_free(bus);
+	g_object_unref(conn);
+	g_task_return_pointer(task, result, queue_result_free);
+}
+
+static void on_queue_fetch_ready(GObject *source, GAsyncResult *res, gpointer user_data) {
+	(void)source;
+	struct bar_app *app = user_data;
+	app->queue_busy = false;
+	struct queue_result *r = g_task_propagate_pointer(G_TASK(res), NULL);
+	if (!r) {
+		if (app->hub_media_area) gtk_widget_queue_draw(app->hub_media_area);
+		return;
+	}
+	if (app->queue_tracks) g_ptr_array_unref(app->queue_tracks);
+	app->queue_tracks = r->tracks ? r->tracks : g_ptr_array_new_with_free_func(g_free);
+	r->tracks = NULL;
+	app->queue_supported = r->supported;
+	app->queue_loaded = true;
+	queue_result_free(r);
+	app->queue_last_poll_us = g_get_monotonic_time();
+	if (app->hub_media_area) gtk_widget_queue_draw(app->hub_media_area);
+}
+
+static void queue_refresh(struct bar_app *app, bool force) {
+	if (!app || app->queue_busy) return;
+	gint64 now = g_get_monotonic_time();
+	if (!force && app->queue_last_poll_us > 0 &&
+			(now - app->queue_last_poll_us) < 5 * G_USEC_PER_SEC) {
+		return;
+	}
+	if (!app->media_player_name[0]) {
+		if (app->queue_tracks) g_ptr_array_unref(app->queue_tracks);
+		app->queue_tracks = g_ptr_array_new_with_free_func(g_free);
+		app->queue_supported = false;
+		app->queue_loaded = true;
+		app->queue_last_poll_us = now;
+		if (app->hub_media_area) gtk_widget_queue_draw(app->hub_media_area);
+		return;
+	}
+	struct queue_job *job = g_new0(struct queue_job, 1);
+	g_strlcpy(job->player, app->media_player_name, sizeof(job->player));
+	app->queue_busy = true;
+	app->queue_last_poll_us = now;
+	GTask *task = g_task_new(NULL, NULL, on_queue_fetch_ready, app);
+	g_task_set_task_data(task, job, g_free);
+	g_task_run_in_thread(task, queue_fetch_thread);
+	g_object_unref(task);
+}
+
+/* --- Media tab panel switching (media / mixer / queue) --- */
+
+static void media_modes_sync_buttons(struct bar_app *app) {
+	if (!app) return;
+	bool sh = strcmp(app->media_shuffle, "On") == 0;
+	bool lp = strcmp(app->media_loop, "None") != 0;
+	if (app->hub_shuffle_btn) {
+		gtk_button_set_label(GTK_BUTTON(app->hub_shuffle_btn), sh ? "󰒝" : "󰒞");
+		if (sh) gtk_widget_add_css_class(app->hub_shuffle_btn, "di-chip-active");
+		else gtk_widget_remove_css_class(app->hub_shuffle_btn, "di-chip-active");
+		gtk_widget_set_tooltip_text(app->hub_shuffle_btn,
+			sh ? TR("随机播放：开", "Shuffle: on") : TR("随机播放：关", "Shuffle: off"));
+	}
+	if (app->hub_loop_btn) {
+		gtk_button_set_label(GTK_BUTTON(app->hub_loop_btn),
+			lp ? "󰑘" : "󰑖");
+		if (lp) gtk_widget_add_css_class(app->hub_loop_btn, "di-chip-active");
+		else gtk_widget_remove_css_class(app->hub_loop_btn, "di-chip-active");
+		const char *tip = strcmp(app->media_loop, "Track") == 0
+			? TR("循环：单曲", "Loop: track")
+			: (strcmp(app->media_loop, "Playlist") == 0
+				? TR("循环：列表", "Loop: playlist")
+				: TR("循环：关", "Loop: off"));
+		gtk_widget_set_tooltip_text(app->hub_loop_btn, tip);
+	}
+	if (app->hub_play_btn) {
+		gtk_button_set_label(GTK_BUTTON(app->hub_play_btn),
+			app->media_playing ? "󰏤" : "󰐊");
+	}
+}
+
+static void on_shuffle_clicked(GtkButton *btn, gpointer data) {
+	(void)btn;
+	struct bar_app *app = data;
+	bool on = strcmp(app->media_shuffle, "On") != 0;
+	g_strlcpy(app->media_shuffle, on ? "On" : "Off", sizeof(app->media_shuffle));
+	media_modes_sync_buttons(app);
+	if (app->media_player_name[0]) {
+		const char *const argv[] = {
+			"playerctl", "-p", app->media_player_name, "shuffle", "Toggle", NULL
+		};
+		run_fire_and_forget(argv);
+	} else {
+		const char *const argv[] = {"playerctl", "shuffle", "Toggle", NULL};
+		run_fire_and_forget(argv);
+	}
+	if (app->hub_media_area) gtk_widget_queue_draw(app->hub_media_area);
+}
+
+static void on_loop_clicked(GtkButton *btn, gpointer data) {
+	(void)btn;
+	struct bar_app *app = data;
+	const char *next = "None";
+	if (strcmp(app->media_loop, "None") == 0) next = "Playlist";
+	else if (strcmp(app->media_loop, "Playlist") == 0) next = "Track";
+	else next = "None";
+	g_strlcpy(app->media_loop, next, sizeof(app->media_loop));
+	media_modes_sync_buttons(app);
+	if (app->media_player_name[0]) {
+		const char *const argv[] = {
+			"playerctl", "-p", app->media_player_name, "loop", next, NULL
+		};
+		run_fire_and_forget(argv);
+	} else {
+		const char *const argv[] = {"playerctl", "loop", next, NULL};
+		run_fire_and_forget(argv);
+	}
+	if (app->hub_media_area) gtk_widget_queue_draw(app->hub_media_area);
+}
+
+static void media_progress_geom(struct bar_app *app, double *tx, double *tw, double *py) {
+	int w = app->hub_media_area ? gtk_widget_get_width(app->hub_media_area) : 0;
+	(void)app;
+	/* 780x324 reference geometry: margin 20, cover 168, gap 18, meter card
+	 * 164 on the right. Seek lives in the 372px text column. */
+	double meter_w = 164.0, gap = 18.0;
+	*tx = 20.0 + 168.0 + gap;
+	*tw = fmax(120.0, (double)w - *tx - meter_w - gap - 20.0);
+	*py = 208.0;
+}
+
+static bool di_media_seek_press(struct bar_app *app, double x, double y) {
+	if (!app || app->media_panel_mode != 0 || app->media_len_sec <= 1.0) return false;
+	double tx = 0.0, tw = 0.0, py = 0.0;
+	media_progress_geom(app, &tx, &tw, &py);
+	if (y < py - 16.0 || y > py + 16.0) return false;
+	if (x < tx - 6.0 || x > tx + tw + 6.0) return false;
+	app->media_seek_drag = true;
+	app->media_pos_sec = app->media_len_sec * clamp_d((x - tx) / tw, 0.0, 1.0);
+	if (app->hub_media_area) gtk_widget_queue_draw(app->hub_media_area);
+	return true;
+}
+
+static void di_media_seek_update(struct bar_app *app, double x) {
+	if (!app || !app->media_seek_drag || app->media_len_sec <= 1.0) return;
+	double tx = 0.0, tw = 0.0, py = 0.0;
+	media_progress_geom(app, &tx, &tw, &py);
+	(void)py;
+	app->media_pos_sec = app->media_len_sec * clamp_d((x - tx) / tw, 0.0, 1.0);
+	if (app->hub_media_area) gtk_widget_queue_draw(app->hub_media_area);
+}
+
+static void di_media_seek_release(struct bar_app *app, double x) {
+	if (!app || !app->media_seek_drag) return;
+	app->media_seek_drag = false;
+	if (app->media_len_sec <= 1.0) return;
+	double tx = 0.0, tw = 0.0, py = 0.0;
+	media_progress_geom(app, &tx, &tw, &py);
+	(void)py;
+	app->media_pos_sec = app->media_len_sec * clamp_d((x - tx) / tw, 0.0, 1.0);
+	char posbuf[32];
+	snprintf(posbuf, sizeof(posbuf), "%.3f", app->media_pos_sec);
+	if (app->media_player_name[0]) {
+		const char *const argv[] = {
+			"playerctl", "-p", app->media_player_name, "position", posbuf, NULL
+		};
+		run_fire_and_forget(argv);
+	} else {
+		const char *const argv[] = {"playerctl", "position", posbuf, NULL};
+		run_fire_and_forget(argv);
+	}
+	app->media_act_grace_us = g_get_monotonic_time() + 1200000LL;
+	if (app->hub_media_area) gtk_widget_queue_draw(app->hub_media_area);
+}
+
+static void hub_media_panel_sync(struct bar_app *app) {
+	if (!app) return;
+	if (app->hub_media_ctrls) {
+		gtk_widget_set_visible(app->hub_media_ctrls, app->media_panel_mode == 0);
+	}
+	if (app->hub_mixer_btn) {
+		if (app->media_panel_mode == 1) {
+			gtk_widget_add_css_class(app->hub_mixer_btn, "ref-chip-active");
+		} else {
+			gtk_widget_remove_css_class(app->hub_mixer_btn, "ref-chip-active");
+		}
+	}
+	if (app->hub_queue_btn) {
+		if (app->media_panel_mode == 2) {
+			gtk_widget_add_css_class(app->hub_queue_btn, "ref-chip-active");
+		} else {
+			gtk_widget_remove_css_class(app->hub_queue_btn, "ref-chip-active");
+		}
+	}
+}
+
+static void on_hub_mixer_clicked(GtkButton *btn, gpointer data) {
+	(void)btn;
+	struct bar_app *app = data;
+	app->media_panel_mode = (app->media_panel_mode == 1) ? 0 : 1;
+	if (app->media_panel_mode == 1) app_mixer_poll(app);
+	hub_apply_view(app, app->hub_active_tab);
+}
+
+static void on_hub_queue_clicked(GtkButton *btn, gpointer data) {
+	(void)btn;
+	struct bar_app *app = data;
+	app->media_panel_mode = (app->media_panel_mode == 2) ? 0 : 2;
+	if (app->media_panel_mode == 2) queue_refresh(app, true);
+	hub_apply_view(app, app->hub_active_tab);
+}
+
 static gboolean on_status_tick(gpointer user_data) {
 	struct bar_app *app = user_data;
 	time_t now = time(NULL);
@@ -5572,49 +8226,89 @@ static gboolean on_status_tick(gpointer user_data) {
 	localtime_r(&now, &tm_now);
 
 	char time_buf[64];
-	if (app->clock_detailed || app->bar_style == 2) {
+	if (app->clock_detailed) {
 		strftime(time_buf, sizeof(time_buf), "%m-%d  %H : %M : %S", &tm_now);
 	} else {
 		strftime(time_buf, sizeof(time_buf), "%H : %M", &tm_now);
 	}
 	gtk_button_set_label(GTK_BUTTON(app->clock_btn), time_buf);
+	/* Advance Dynamic Island Time Tools (Timer / Stopwatch / Focus / Alarm) */
+	{
+		gint64 now_us = g_get_monotonic_time();
+		double tdt = (app->di_last_time_tick_us > 0)
+			? clamp_d((double)(now_us - app->di_last_time_tick_us) * 1e-6, 0.0, 2.5)
+			: 1.0;
+		app->di_last_time_tick_us = now_us;
+		bool alert_just_fired = false;
+		if (app->di_timer_running && app->di_timer_rem_sec > 0.0) {
+			app->di_timer_rem_sec -= tdt;
+			if (app->di_timer_rem_sec <= 0.0) {
+				app->di_timer_rem_sec = 0.0;
+				app->di_timer_running = false;
+				app->di_timer_alert = true;
+				alert_just_fired = true;
+				const char *const ch_argv[] = {"paplay", "/usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga", NULL};
+				run_fire_and_forget(ch_argv);
+			}
+		}
+		if (app->di_focus_running && app->di_focus_rem_sec > 0.0) {
+			app->di_focus_rem_sec -= tdt;
+			if (app->di_focus_rem_sec <= 0.0) {
+				app->di_focus_rem_sec = 0.0;
+				app->di_focus_running = false;
+				app->di_timer_alert = true;
+				alert_just_fired = true;
+				const char *const ch_argv[] = {"paplay", "/usr/share/sounds/freedesktop/stereo/complete.oga", NULL};
+				run_fire_and_forget(ch_argv);
+			}
+		}
+		if (app->di_sw_running) {
+			app->di_sw_elapsed_sec += tdt;
+		}
+		if (app->di_alarm_enabled && tm_now.tm_hour == app->di_alarm_hour && tm_now.tm_min == app->di_alarm_min) {
+			int day_min = tm_now.tm_hour * 60 + tm_now.tm_min;
+			if (app->di_alarm_last_fired_min != day_min) {
+				app->di_alarm_last_fired_min = day_min;
+				app->di_timer_alert = true;
+				alert_just_fired = true;
+				const char *const ch_argv[] = {"paplay", "/usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga", NULL};
+				run_fire_and_forget(ch_argv);
+			}
+		}
+		if (alert_just_fired && app->bar_style == 1 && app->island_minimal_mode &&
+				(app->island_phase == ANIM_HIDDEN || app->island_phase == ANIM_CLOSING)) {
+			show_island(app, ISLAND_PILL_PREVIEW, GTK_WIDGET(app->notch_btn));
+		}
+		if (app->pill_preview_area && app->island_page == ISLAND_PILL_PREVIEW) {
+			gtk_widget_queue_draw(app->pill_preview_area);
+		}
+		/* Trigger per-digit vertical roll when HHMMSS changes */
+		char hms[16];
+		snprintf(hms, sizeof(hms), "%02d%02d%02d", tm_now.tm_hour, tm_now.tm_min, tm_now.tm_sec);
+		if (app->di_clk_curr[0] == '\0') {
+			memcpy(app->di_clk_prev, hms, 7);
+			memcpy(app->di_clk_curr, hms, 7);
+			for (int i = 0; i < 6; i++) app->di_clk_roll[i] = 1.0;
+		} else {
+			for (int i = 0; i < 6; i++) {
+				if (app->di_clk_curr[i] != hms[i]) {
+					app->di_clk_prev[i] = app->di_clk_curr[i];
+					app->di_clk_curr[i] = hms[i];
+					app->di_clk_roll[i] = 0.0;
+				}
+			}
+		}
+	}
 	if (app->notch_lbl) {
 		char nb[32];
 		strftime(nb, sizeof(nb), "%H:%M", &tm_now);
 		gtk_label_set_text(GTK_LABEL(app->notch_lbl), nb);
 	}
-	if (app->s2_time_lbl) {
-		char t2[32];
-		strftime(t2, sizeof(t2), "%H:%M:%S", &tm_now);
-		gtk_label_set_text(GTK_LABEL(app->s2_time_lbl), t2);
+	if (app->notch_pill_area) {
+		gtk_widget_queue_draw(app->notch_pill_area);
 	}
-	if (app->s2_date_lbl) {
-		static const char *const wd_zh[7] = {"周日","周一","周二","周三","周四","周五","周六"};
-		char d2[48];
-		if (!is_zh_locale()) {
-			strftime(d2, sizeof(d2), "%a, %b %d", &tm_now);
-		} else {
-			int wdi = (tm_now.tm_wday >= 0 && tm_now.tm_wday < 7) ? tm_now.tm_wday : 0;
-			snprintf(d2, sizeof(d2), "%02d月%02d日 %s",
-				tm_now.tm_mon + 1, tm_now.tm_mday, wd_zh[wdi]);
-		}
-		gtk_label_set_text(GTK_LABEL(app->s2_date_lbl), d2);
-	}
-	if (app->s2_media_lbl) {
-		gtk_label_set_text(GTK_LABEL(app->s2_media_lbl),
-			app->media_track_str[0] ? app->media_track_str : TR("暂无播放", "Idle"));
-	}
-	if (app->s2_media_sub_lbl) {
-		if (app->media_artist_str[0]) {
-			gtk_label_set_text(GTK_LABEL(app->s2_media_sub_lbl), app->media_artist_str);
-		} else {
-			gtk_label_set_text(GTK_LABEL(app->s2_media_sub_lbl),
-				app->media_playing ? TR("正在播放", "Playing") : TR("已暂停", "Paused"));
-		}
-	}
-	if (app->s2_media_play_btn) {
-		gtk_button_set_label(GTK_BUTTON(app->s2_media_play_btn),
-			app->media_playing ? "⏸" : "▶");
+	if (app->hub_time_area && app->island_page == ISLAND_SINGLE_HUB && app->hub_active_tab == 2) {
+		gtk_widget_queue_draw(app->hub_time_area);
 	}
 	usage_record_tick(app);
 	app->hub_wave_phase += 0.35;
@@ -5647,6 +8341,13 @@ static gboolean on_status_tick(gpointer user_data) {
 	if (tick_count % 2 == 0) {
 		update_battery_label(app);
 		poll_async_status(app);
+		if (app->bar_style == 1) poll_privacy_activity(app);
+		if (app->island_page == ISLAND_SINGLE_HUB && app->media_panel_mode == 1) {
+			app_mixer_poll(app);
+		}
+		if (app->island_page == ISLAND_SINGLE_HUB && app->media_panel_mode == 2) {
+			queue_refresh(app, false);
+		}
 		if (app->island_page == ISLAND_CLOCK || app->island_page == ISLAND_SINGLE_HUB ||
 				app->draw_open || (app->widgets && app->widgets->len > 0)) {
 			poll_sys_telemetry(app);
@@ -5656,6 +8357,9 @@ static gboolean on_status_tick(gpointer user_data) {
 	if (tick_count % 60 == 0) {
 		fetch_weather_async(app, false);
 	}
+	notifications_tick(app);
+	device_events_tick(app);
+	call_tick(app);
 	tick_count++;
 	return G_SOURCE_CONTINUE;
 }
@@ -5665,9 +8369,6 @@ static gboolean on_status_tick(gpointer user_data) {
 static void toggle_draw_pad(struct bar_app *app);
 
 static void sync_bar_glass_blur(struct bar_app *app);
-static void rebuild_dock_icons(struct bar_app *app);
-static void update_dock_layout_and_input(struct bar_app *app);
-static void set_dock_drawer_open(struct bar_app *app, bool open);
 
 static void handle_ipc_line(struct bar_app *app, const char *line) {
 	if (strncmp(line, "SHOT_CLIPBOARD ", 15) == 0) {
@@ -5690,17 +8391,6 @@ static void handle_ipc_line(struct bar_app *app, const char *line) {
 		hide_menu(app);
 	} else if (strcmp(line, "HIDE_DRAW") == 0) {
 		if (app->draw_open) toggle_draw_pad(app);
-	} else if (strcmp(line, "HIDE_DOCK_DRAWER") == 0) {
-		if (app->dock_drawer_open) set_dock_drawer_open(app, false);
-	} else if (strcmp(line, "CANCEL_DOCK_DRAG") == 0) {
-		if (app->active_dock_drag_src) {
-			GtkDragSource *src = app->active_dock_drag_src;
-			app->active_dock_drag_src = NULL;
-			gtk_drag_source_drag_cancel(src);
-			g_object_unref(src);
-		}
-		if (app->dock_shell) gtk_widget_remove_css_class(app->dock_shell, "dock-shell-drop");
-		if (app->dock_drop_bar) gtk_widget_set_visible(app->dock_drop_bar, FALSE);
 	} else if (strcmp(line, "TOGGLE_HOTKEYS") == 0) {
 		extern void toggle_hotkeys_modal(struct bar_app *app);
 		toggle_hotkeys_modal(app);
@@ -5708,17 +8398,9 @@ static void handle_ipc_line(struct bar_app *app, const char *line) {
 		/* Right-click desktop menu disabled; display settings moved into Settings panel */
 		(void)0;
 	} else if (strncmp(line, "THEME_SEED ", 11) == 0) {
-		double sr = 0.816, sg = 0.737, sb = 1.000;
-		if (sscanf(line + 11, "%lf %lf %lf", &sr, &sg, &sb) == 3) {
-			if (fabs(sr - app->seed_r) > 0.004 ||
-					fabs(sg - app->seed_g) > 0.004 ||
-					fabs(sb - app->seed_b) > 0.004) {
-				app->seed_r = sr;
-				app->seed_g = sg;
-				app->seed_b = sb;
-				start_theme_transition(app, false);
-			}
-		}
+		/* Monochrome shell: ignore wallpaper-derived seeds so the UI stays
+		 * greyscale the way the reference dynamic island is. */
+		(void)line;
 	} else if (strncmp(line, "OUT_INFO ", 9) == 0) {
 		char oname[64] = {0};
 		int w = 0, h = 0, mhz = 0;
@@ -5727,7 +8409,6 @@ static void handle_ipc_line(struct bar_app *app, const char *line) {
 			app->out_w = w;
 			if (app->bar_glass) sync_bar_glass_blur(app);
 			app->out_h = h;
-			if (app->dock_win && app->dock_enabled) update_dock_layout_and_input(app);
 			app->out_mhz = mhz;
 			app->num_pending_modes = 0;
 		}
@@ -5759,20 +8440,27 @@ static void handle_ipc_line(struct bar_app *app, const char *line) {
 		if (app->ws_area) gtk_widget_queue_draw(app->ws_area);
 		if (app->draw_card) gtk_widget_queue_draw(app->draw_card);
 		if (app->draw_win) gtk_widget_queue_draw(app->draw_win);
-	if (app->dock_drw_fade) gtk_widget_queue_draw(app->dock_drw_fade);
-	if (app->dock_drawer_card) {
-		if (app->dock_style == 1) {
-			static const double glass_rgb[3] = {0.075, 0.105, 0.148};
-			double bg_a = app->bar_glass ? 0.80 : 0.64;
-			tiny_morph_bin_set_bg(app->dock_drawer_card, glass_rgb,
-				(app->dock_drawer_open ? bg_a : bg_a * app->dd_alpha));
-		} else {
-			tiny_morph_bin_set_bg(app->dock_drawer_card, app->m3.surface,
-				app->dock_drawer_open ? 1.0 : app->dd_alpha);
+	} else if (strncmp(line, "FULLSCREEN ", 11) == 0) {
+		bool fs = atoi(line + 11) != 0;
+		if (app->island_fs_hidden != fs) {
+			app->island_fs_hidden = fs;
+			if (fs) {
+				if (app->island_leave_timeout) {
+					g_source_remove(app->island_leave_timeout);
+					app->island_leave_timeout = 0;
+				}
+				if (app->island_phase != ANIM_HIDDEN) hide_island(app);
+				if (app->notch_wrap) gtk_widget_set_visible(app->notch_wrap, FALSE);
+			} else {
+				if (app->bar_style == 1 && app->notch_wrap) {
+					gtk_widget_set_visible(app->notch_wrap, TRUE);
+				}
+				if (app->notch_btn) gtk_widget_set_opacity(app->notch_btn, 1.0);
+				if (app->notifications && app->notifications->len > 0) {
+					notif_show_newest(app);
+				}
+			}
 		}
-		tiny_morph_bin_invalidate_cache(app->dock_drawer_card, false);
-		gtk_widget_queue_draw(app->dock_drawer_card);
-	}
 	} else if (strncmp(line, "WS ", 3) == 0) {
 		int ws = 1, mask = 0, count = app->num_workspaces;
 		int parsed = sscanf(line + 3, "%d %d %d", &ws, &mask, &count);
@@ -5795,6 +8483,8 @@ static void handle_ipc_line(struct bar_app *app, const char *line) {
 				start_ws_glide_to(app, ws - 1);
 			}
 			if (app->ws_area) gtk_widget_queue_draw(app->ws_area);
+			if (app->notch_pill_area) gtk_widget_queue_draw(app->notch_pill_area);
+			if (app->pill_preview_area) gtk_widget_queue_draw(app->pill_preview_area);
 		}
 	} else if (strcmp(line, "WIN_BEGIN") == 0) {
 		app->collecting_wins = true;
@@ -6365,8 +9055,9 @@ static GtkWidget *build_wallpaper_page(struct bar_app *app) {
 	gtk_entry_set_placeholder_text(GTK_ENTRY(app->wp_search_entry), "Search Wallpapers...");
 	g_signal_connect(app->wp_search_entry, "changed", G_CALLBACK(on_wp_search_changed), app);
 	g_signal_connect(app->wp_search_entry, "activate", G_CALLBACK(on_wp_search_activate), app);
+	island_entry_watch_focus(app, app->wp_search_entry);
 
-	GtkWidget *home_btn = gtk_button_new_with_label("⌂");
+	GtkWidget *home_btn = gtk_button_new_with_label("󰋜");
 	gtk_widget_add_css_class(home_btn, "wp-browse-btn");
 	gtk_widget_set_tooltip_text(home_btn, TR("主目录", "Home folder"));
 	g_signal_connect(home_btn, "clicked", G_CALLBACK(on_wp_home_clicked), app);
@@ -6502,6 +9193,7 @@ static GtkWidget *build_launcher_page(struct bar_app *app) {
 	gtk_entry_set_placeholder_text(GTK_ENTRY(app->search_entry), "Search…");
 	g_signal_connect(app->search_entry, "changed", G_CALLBACK(on_search_changed), app);
 	g_signal_connect(app->search_entry, "activate", G_CALLBACK(on_search_activate), app);
+	island_entry_watch_focus(app, app->search_entry);
 	gtk_box_append(GTK_BOX(search_wrap), search_ico);
 	gtk_box_append(GTK_BOX(search_wrap), app->search_entry);
 
@@ -6510,7 +9202,7 @@ static GtkWidget *build_launcher_page(struct bar_app *app) {
 		TR("⊞ 全部", "⊞ All"),
 		TR(">_ 开发", ">_ Dev"),
 		TR("◎ 影音", "◎ Media"),
-		TR("⚙ 工具", "⚙ Tools")
+		TR("󰒓 工具", "󰒓 Tools")
 	};
 	const char *cat_keys[4] = {"", "dev", "net", "util"};
 	for (int i = 0; i < 4; i++) {
@@ -6579,303 +9271,518 @@ static void on_wifi_rescan_clicked(GtkButton *btn, gpointer user_data) {
 	refresh_network_bt_page(user_data, true);
 }
 
-static GtkWidget *build_connect_page(struct bar_app *app) {
+/* --------------------------------------------------------------------------
+ * Shared reference-style panel primitives (Settings + Wi-Fi / Bluetooth)
+ * -------------------------------------------------------------------------- */
+static GtkWidget *ref_icon_tile(const char *glyph, const char *tile_css, int size) {
+	GtkWidget *tile = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	gtk_widget_add_css_class(tile, tile_css ? tile_css : "stg-row-icon");
+	gtk_widget_set_size_request(tile, size, size);
+	gtk_widget_set_hexpand(tile, FALSE);
+	gtk_widget_set_halign(tile, GTK_ALIGN_CENTER);
+	gtk_widget_set_valign(tile, GTK_ALIGN_CENTER);
+	GtkWidget *ico = gtk_label_new(glyph);
+	gtk_widget_set_hexpand(ico, TRUE);
+	gtk_widget_set_halign(ico, GTK_ALIGN_CENTER);
+	gtk_box_append(GTK_BOX(tile), ico);
+	return tile;
+}
+
+static GtkWidget *ref_ellipsized_label(const char *text, const char *css, float xalign) {
+	GtkWidget *lbl = gtk_label_new(text ? text : "");
+	gtk_widget_add_css_class(lbl, css);
+	gtk_widget_set_halign(lbl, GTK_ALIGN_START);
+	gtk_label_set_xalign(GTK_LABEL(lbl), xalign);
+	gtk_label_set_ellipsize(GTK_LABEL(lbl), PANGO_ELLIPSIZE_END);
+	return lbl;
+}
+
+static GtkWidget *stg_row_content(const char *icon, const char *title,
+		const char *detail, GtkWidget *ctrl, GtkWidget **out_detail) {
+	GtkWidget *inner = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 14);
+	gtk_widget_set_hexpand(inner, TRUE);
+	gtk_widget_set_margin_start(inner, 14);
+	gtk_widget_set_margin_end(inner, 14);
+	gtk_widget_set_margin_top(inner, 12);
+	gtk_widget_set_margin_bottom(inner, 12);
+
+	if (icon && icon[0]) {
+		gtk_box_append(GTK_BOX(inner), ref_icon_tile(icon, "stg-row-icon", 36));
+	}
+
+	GtkWidget *texts = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+	gtk_widget_set_hexpand(texts, TRUE);
+	gtk_widget_set_valign(texts, GTK_ALIGN_CENTER);
+	GtkWidget *t = ref_ellipsized_label(title, "stg-row-title", 0.0f);
+	gtk_label_set_wrap(GTK_LABEL(t), FALSE);
+	gtk_box_append(GTK_BOX(texts), t);
+	if (detail && detail[0]) {
+		GtkWidget *d = ref_ellipsized_label(detail, "stg-row-detail", 0.0f);
+		gtk_label_set_wrap(GTK_LABEL(d), FALSE);
+		gtk_widget_set_tooltip_text(d, detail);
+		gtk_box_append(GTK_BOX(texts), d);
+		if (out_detail) *out_detail = d;
+	}
+	gtk_box_append(GTK_BOX(inner), texts);
+
+	if (ctrl) {
+		gtk_widget_set_valign(ctrl, GTK_ALIGN_CENTER);
+		gtk_box_append(GTK_BOX(inner), ctrl);
+	}
+	return inner;
+}
+
+static GtkWidget *stg_make_row(const char *icon, const char *title,
+		const char *detail, GtkWidget *ctrl) {
+	GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	gtk_widget_add_css_class(row, "stg-row");
+	gtk_widget_set_hexpand(row, TRUE);
+	gtk_box_append(GTK_BOX(row), stg_row_content(icon, title, detail, ctrl, NULL));
+	return row;
+}
+
+static GtkWidget *stg_make_row_ex(const char *icon, const char *title,
+		const char *detail, GtkWidget *ctrl, GtkWidget **out_detail) {
+	GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	gtk_widget_add_css_class(row, "stg-row");
+	gtk_widget_set_hexpand(row, TRUE);
+	gtk_box_append(GTK_BOX(row),
+		stg_row_content(icon, title, detail, ctrl, out_detail));
+	return row;
+}
+
+static GtkWidget *stg_make_link_row(const char *icon, const char *title,
+		const char *detail, GCallback cb, gpointer data) {
+	GtkWidget *btn = gtk_button_new();
+	gtk_widget_add_css_class(btn, "stg-row");
+	gtk_widget_set_focus_on_click(btn, FALSE);
+	gtk_widget_set_cursor_from_name(btn, "pointer");
+	GtkWidget *inner = stg_row_content(icon, title, detail, NULL, NULL);
+	GtkWidget *chev = gtk_label_new("󰅂");
+	gtk_widget_add_css_class(chev, "stg-chevron");
+	gtk_widget_set_valign(chev, GTK_ALIGN_CENTER);
+	gtk_box_append(GTK_BOX(inner), chev);
+	gtk_button_set_child(GTK_BUTTON(btn), inner);
+	g_signal_connect(btn, "clicked", cb, data);
+	return btn;
+}
+
+static void about_v100_trigger_sweep(struct bar_app *app);
+static void on_about_v100_badge_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
+static void on_about_v100_badge_enter(GtkEventControllerMotion *ctrl, double x, double y, gpointer data);
+static void on_about_v100_badge_pressed(GtkGestureClick *gesture, int n_press, double x, double y, gpointer data);
+
+static GtkWidget *stg_group_new(const char *label, const char *note) {
+	GtkWidget *group = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+	gtk_widget_set_hexpand(group, TRUE);
+	GtkWidget *lbl = gtk_label_new(label);
+	gtk_widget_add_css_class(lbl, "stg-group-label");
+	gtk_widget_set_halign(lbl, GTK_ALIGN_START);
+	gtk_widget_set_margin_start(lbl, 2);
+	gtk_widget_set_margin_top(lbl, 4);
+	gtk_box_append(GTK_BOX(group), lbl);
+	if (note && note[0]) {
+		GtkWidget *n = gtk_label_new(note);
+		gtk_widget_add_css_class(n, "stg-group-note");
+		gtk_widget_set_halign(n, GTK_ALIGN_START);
+		gtk_widget_set_hexpand(n, TRUE);
+		gtk_label_set_wrap(GTK_LABEL(n), TRUE);
+		gtk_label_set_wrap_mode(GTK_LABEL(n), PANGO_WRAP_WORD_CHAR);
+		gtk_widget_set_margin_start(n, 2);
+		gtk_widget_set_margin_bottom(n, 2);
+		gtk_box_append(GTK_BOX(group), n);
+	}
+	return group;
+}
+
+static GtkWidget *stg_scroll_page_new(GtkWidget **out_content) {
+	GtkWidget *scroll = gtk_scrolled_window_new();
+	gtk_widget_add_css_class(scroll, "stg-scroll");
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
+		GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	gtk_widget_set_hexpand(scroll, TRUE);
+	gtk_widget_set_vexpand(scroll, TRUE);
 	GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
-	gtk_widget_add_css_class(page, "di-page");
 	gtk_widget_set_hexpand(page, TRUE);
+	gtk_widget_set_margin_start(page, 20);
+	gtk_widget_set_margin_end(page, 18);
+	gtk_widget_set_margin_top(page, 12);
+	gtk_widget_set_margin_bottom(page, 14);
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), page);
+	if (out_content) *out_content = page;
+	return scroll;
+}
+
+static GtkWidget *stg_make_switch(bool active, GCallback cb, gpointer data) {
+	GtkWidget *sw = gtk_switch_new();
+	gtk_widget_add_css_class(sw, "stg-switch");
+	gtk_switch_set_active(GTK_SWITCH(sw), active);
+	gtk_widget_set_valign(sw, GTK_ALIGN_CENTER);
+	if (cb) g_signal_connect(sw, "state-set", cb, data);
+	return sw;
+}
+
+static GtkWidget *stg_make_seg(const char *const *labels, int n, int active,
+		GCallback cb, gpointer data) {
+	GtkWidget *wrap = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+	gtk_widget_add_css_class(wrap, "stg-seg-wrap");
+	gtk_widget_set_halign(wrap, GTK_ALIGN_END);
+	gtk_widget_set_valign(wrap, GTK_ALIGN_CENTER);
+	for (int i = 0; i < n; i++) {
+		GtkWidget *b = gtk_button_new_with_label(labels[i]);
+		gtk_widget_add_css_class(b, "stg-seg");
+		if (i == active) gtk_widget_add_css_class(b, "stg-seg-active");
+		gtk_widget_set_focus_on_click(b, FALSE);
+		gtk_widget_set_cursor_from_name(b, "pointer");
+		g_object_set_data(G_OBJECT(b), "seg-index", GINT_TO_POINTER(i));
+		g_signal_connect(b, "clicked", cb, data);
+		gtk_box_append(GTK_BOX(wrap), b);
+	}
+	return wrap;
+}
+
+static void stg_seg_set_active(GtkButton *btn) {
+	GtkWidget *par = gtk_widget_get_parent(GTK_WIDGET(btn));
+	if (!par) return;
+	for (GtkWidget *c = gtk_widget_get_first_child(par); c;
+			c = gtk_widget_get_next_sibling(c)) {
+		if (!GTK_IS_BUTTON(c)) continue;
+		if (c == GTK_WIDGET(btn)) gtk_widget_add_css_class(c, "stg-seg-active");
+		else gtk_widget_remove_css_class(c, "stg-seg-active");
+	}
+}
+
+static GtkWidget *conn_make_empty(const char *icon, const char *title, const char *detail) {
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 7);
+	gtk_widget_add_css_class(box, "conn-empty");
+	gtk_widget_set_hexpand(box, TRUE);
+	gtk_widget_set_valign(box, GTK_ALIGN_CENTER);
+	GtkWidget *ico = gtk_label_new(icon);
+	gtk_widget_add_css_class(ico, "conn-empty-icon");
+	gtk_widget_set_halign(ico, GTK_ALIGN_CENTER);
+	gtk_box_append(GTK_BOX(box), ico);
+	GtkWidget *t = gtk_label_new(title);
+	gtk_widget_add_css_class(t, "conn-empty-title");
+	gtk_widget_set_halign(t, GTK_ALIGN_CENTER);
+	gtk_box_append(GTK_BOX(box), t);
+	if (detail && detail[0]) {
+		GtkWidget *d = gtk_label_new(detail);
+		gtk_widget_add_css_class(d, "conn-empty-detail");
+		gtk_widget_set_halign(d, GTK_ALIGN_CENTER);
+		gtk_label_set_justify(GTK_LABEL(d), GTK_JUSTIFY_CENTER);
+		gtk_label_set_wrap(GTK_LABEL(d), TRUE);
+		gtk_label_set_wrap_mode(GTK_LABEL(d), PANGO_WRAP_WORD_CHAR);
+		gtk_label_set_max_width_chars(GTK_LABEL(d), 48);
+		gtk_box_append(GTK_BOX(box), d);
+	}
+	return box;
+}
+
+
+static void on_panel_close_clicked(GtkButton *btn, gpointer data) {
+	(void)btn;
+	struct bar_app *app = data;
+	if (app) hide_island(app);
+}
+
+static void on_modal_scrim_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h,
+		gpointer data) {
+	(void)area;
+	(void)data;
+	cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.62);
+	cairo_rectangle(cr, 0.0, 0.0, (double)w, (double)h);
+	cairo_fill(cr);
+}
+
+static void on_wifi_modal_scrim_pressed(GtkGestureClick *gesture, int n_press,
+		double x, double y, gpointer data) {
+	(void)gesture; (void)n_press; (void)x; (void)y;
+	struct bar_app *app = data;
+	if (!app) return;
+	hide_wifi_pw_panel(app);
+	set_wifi_status_msg(app, "");
+}
+
+static GtkWidget *conn_make_badge(const char *text) {
+	GtkWidget *badge = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	gtk_widget_add_css_class(badge, "conn-net-badge");
+	gtk_widget_set_valign(badge, GTK_ALIGN_CENTER);
+	gtk_box_append(GTK_BOX(badge), gtk_label_new(text));
+	return badge;
+}
+
+static GtkWidget *build_connect_page(struct bar_app *app) {
+	GtkWidget *overlay = gtk_overlay_new();
+	gtk_widget_set_hexpand(overlay, TRUE);
+	gtk_widget_set_vexpand(overlay, TRUE);
+
+	GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+	gtk_widget_add_css_class(root, "stg-root");
+	gtk_widget_set_hexpand(root, TRUE);
+	gtk_widget_set_vexpand(root, TRUE);
+	gtk_widget_set_margin_top(root, 14);
+
+	/* Header: title + Wi-Fi/Bluetooth tabs + close. */
+	GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+	gtk_widget_set_margin_start(header, 20);
+	gtk_widget_set_margin_end(header, 20);
+	gtk_widget_set_valign(header, GTK_ALIGN_CENTER);
+	GtkWidget *titles = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+	gtk_widget_set_hexpand(titles, TRUE);
+	GtkWidget *title = gtk_label_new(TR("连接", "Connections"));
+	gtk_widget_add_css_class(title, "stg-title");
+	gtk_widget_set_halign(title, GTK_ALIGN_START);
+	GtkWidget *sub = gtk_label_new(TR("Wi-Fi 与蓝牙网络", "Wi-Fi and Bluetooth"));
+	gtk_widget_add_css_class(sub, "stg-subtitle");
+	gtk_widget_set_halign(sub, GTK_ALIGN_START);
+	gtk_box_append(GTK_BOX(titles), title);
+	gtk_box_append(GTK_BOX(titles), sub);
+
+	GtkWidget *tabs = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+	gtk_widget_add_css_class(tabs, "conn-tabs");
+	gtk_widget_set_valign(tabs, GTK_ALIGN_CENTER);
+	app->conn_seg_wifi = gtk_button_new_with_label("Wi-Fi");
+	app->conn_seg_bt = gtk_button_new_with_label(TR("蓝牙", "Bluetooth"));
+	gtk_widget_add_css_class(app->conn_seg_wifi, "conn-tab");
+	gtk_widget_add_css_class(app->conn_seg_wifi, "conn-tab-active");
+	gtk_widget_add_css_class(app->conn_seg_bt, "conn-tab");
+	gtk_widget_set_focus_on_click(app->conn_seg_wifi, FALSE);
+	gtk_widget_set_focus_on_click(app->conn_seg_bt, FALSE);
+	gtk_widget_set_cursor_from_name(app->conn_seg_wifi, "pointer");
+	gtk_widget_set_cursor_from_name(app->conn_seg_bt, "pointer");
+	g_signal_connect(app->conn_seg_wifi, "clicked",
+		G_CALLBACK(on_conn_seg_wifi_clicked), app);
+	g_signal_connect(app->conn_seg_bt, "clicked",
+		G_CALLBACK(on_conn_seg_bt_clicked), app);
+	gtk_box_append(GTK_BOX(tabs), app->conn_seg_wifi);
+	gtk_box_append(GTK_BOX(tabs), app->conn_seg_bt);
+
+	GtkWidget *close_btn = gtk_button_new_with_label("󰅖");
+	gtk_widget_add_css_class(close_btn, "stg-close");
+	gtk_widget_set_tooltip_text(close_btn, TR("关闭", "Close"));
+	gtk_widget_set_valign(close_btn, GTK_ALIGN_CENTER);
+	gtk_widget_set_focus_on_click(close_btn, FALSE);
+	g_signal_connect(close_btn, "clicked", G_CALLBACK(on_panel_close_clicked), app);
+
+	gtk_box_append(GTK_BOX(header), titles);
+	gtk_box_append(GTK_BOX(header), tabs);
+	gtk_box_append(GTK_BOX(header), close_btn);
+	gtk_box_append(GTK_BOX(root), header);
 
 	app->conn_sub_stack = gtk_stack_new();
 	gtk_stack_set_transition_type(GTK_STACK(app->conn_sub_stack),
-		GTK_STACK_TRANSITION_TYPE_SLIDE_LEFT_RIGHT);
-	gtk_stack_set_transition_duration(GTK_STACK(app->conn_sub_stack), 110);
+		GTK_STACK_TRANSITION_TYPE_CROSSFADE);
+	gtk_stack_set_transition_duration(GTK_STACK(app->conn_sub_stack), 270);
+	gtk_widget_set_hexpand(app->conn_sub_stack, TRUE);
 	gtk_widget_set_vexpand(app->conn_sub_stack, TRUE);
 
-	/* Network Tab: Wired Ethernet + Wi-Fi separated */
-	GtkWidget *wtab = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+	/* ------------------------------------------------------------ Wi-Fi page */
+	GtkWidget *wifi_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+	gtk_widget_set_hexpand(wifi_page, TRUE);
+	gtk_widget_set_margin_start(wifi_page, 20);
+	gtk_widget_set_margin_end(wifi_page, 20);
+	gtk_widget_set_margin_bottom(wifi_page, 12);
 
-	GtkWidget *eth_card = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-	gtk_widget_add_css_class(eth_card, "di-tonal-card");
-	GtkWidget *etxt = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
-	gtk_widget_set_hexpand(etxt, TRUE);
-	gtk_widget_set_valign(etxt, GTK_ALIGN_CENTER);
-	GtkWidget *eth_hdr = gtk_label_new(TR("有线网口", "Ethernet"));
-	gtk_widget_set_halign(eth_hdr, GTK_ALIGN_START);
-	gtk_widget_add_css_class(eth_hdr, "di-subtitle");
-	GtkWidget *eth_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-	app->net_status_lbl = gtk_label_new("--");
-	gtk_widget_set_halign(app->net_status_lbl, GTK_ALIGN_START);
-	gtk_label_set_ellipsize(GTK_LABEL(app->net_status_lbl), PANGO_ELLIPSIZE_END);
-	gtk_widget_add_css_class(app->net_status_lbl, "di-title");
-	app->net_detail_lbl = gtk_label_new("--");
-	gtk_widget_set_halign(app->net_detail_lbl, GTK_ALIGN_START);
-	gtk_widget_add_css_class(app->net_detail_lbl, "di-subtitle");
-	gtk_box_append(GTK_BOX(eth_row), app->net_status_lbl);
-	gtk_box_append(GTK_BOX(eth_row), app->net_detail_lbl);
-	gtk_box_append(GTK_BOX(etxt), eth_hdr);
-	gtk_box_append(GTK_BOX(etxt), eth_row);
-	gtk_box_append(GTK_BOX(eth_card), etxt);
-
-	GtkWidget *hero = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-	gtk_widget_add_css_class(hero, "di-tonal-card");
-
-	GtkWidget *wbadge = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-	gtk_widget_add_css_class(wbadge, "di-badge-circle");
-	gtk_widget_set_halign(wbadge, GTK_ALIGN_CENTER);
-	gtk_widget_set_valign(wbadge, GTK_ALIGN_CENTER);
-	GtkWidget *wico = make_vector_icon(app, app->h_wifi, NULL, 18, ICON_ON_PRIMARY_CONT);
-	gtk_widget_set_hexpand(wico, TRUE);
-	gtk_box_append(GTK_BOX(wbadge), wico);
-
-	GtkWidget *wtxt = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
-	gtk_widget_set_hexpand(wtxt, TRUE);
-	gtk_widget_set_valign(wtxt, GTK_ALIGN_CENTER);
-	GtkWidget *wtitle = gtk_label_new("Wi-Fi");
-	gtk_widget_set_halign(wtitle, GTK_ALIGN_START);
-	gtk_widget_add_css_class(wtitle, "di-title");
-	app->net_wifi_detail_lbl = gtk_label_new("--");
-	gtk_widget_set_halign(app->net_wifi_detail_lbl, GTK_ALIGN_START);
-	gtk_widget_add_css_class(app->net_wifi_detail_lbl, "di-subtitle");
-	gtk_box_append(GTK_BOX(wtxt), wtitle);
-	gtk_box_append(GTK_BOX(wtxt), app->net_wifi_detail_lbl);
-
-	GtkWidget *scan_btn = gtk_button_new();
-	gtk_widget_add_css_class(scan_btn, "di-icon-btn");
-	gtk_button_set_child(GTK_BUTTON(scan_btn),
-		make_vector_icon(app, NULL, SVG_REFRESH, 15, ICON_ON_SURFACE));
-	g_signal_connect(scan_btn, "clicked", G_CALLBACK(on_wifi_rescan_clicked), app);
-
+	GtkWidget *wifi_ctrl = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+	gtk_widget_set_valign(wifi_ctrl, GTK_ALIGN_CENTER);
+	app->net_wifi_scan_btn = gtk_button_new_with_label("↻");
+	gtk_widget_add_css_class(app->net_wifi_scan_btn, "conn-icon-btn");
+	gtk_widget_set_tooltip_text(app->net_wifi_scan_btn, TR("重新扫描", "Rescan networks"));
+	gtk_widget_set_focus_on_click(app->net_wifi_scan_btn, FALSE);
+	gtk_widget_set_cursor_from_name(app->net_wifi_scan_btn, "pointer");
+	g_signal_connect(app->net_wifi_scan_btn, "clicked",
+		G_CALLBACK(on_wifi_rescan_clicked), app);
 	app->net_wifi_sw = gtk_switch_new();
+	gtk_widget_add_css_class(app->net_wifi_sw, "stg-switch");
 	gtk_widget_set_valign(app->net_wifi_sw, GTK_ALIGN_CENTER);
-	g_signal_connect(app->net_wifi_sw, "notify::active", G_CALLBACK(on_wifi_switch_toggled), app);
+	g_signal_connect(app->net_wifi_sw, "notify::active",
+		G_CALLBACK(on_wifi_switch_toggled), app);
+	gtk_box_append(GTK_BOX(wifi_ctrl), app->net_wifi_scan_btn);
+	gtk_box_append(GTK_BOX(wifi_ctrl), app->net_wifi_sw);
 
-	gtk_box_append(GTK_BOX(hero), wbadge);
-	gtk_box_append(GTK_BOX(hero), wtxt);
-	gtk_box_append(GTK_BOX(hero), scan_btn);
-	gtk_box_append(GTK_BOX(hero), app->net_wifi_sw);
+	app->net_wifi_detail_lbl = NULL;
+	GtkWidget *wifi_hero = stg_make_row_ex("󰤨", "Wi-Fi",
+		TR("正在读取状态…", "Reading status…"), wifi_ctrl,
+		&app->net_wifi_detail_lbl);
+	gtk_box_append(GTK_BOX(wifi_page), wifi_hero);
 
-	app->net_wifi_list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 5);
-	GtkWidget *wscroll = gtk_scrolled_window_new();
-	gtk_widget_set_vexpand(wscroll, TRUE);
-	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(wscroll),
-		GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(wscroll), app->net_wifi_list);
+	/* Wired connection summary — the Wi-Fi page still acknowledges the active
+	 * Ethernet link, which is how most desktops (including this one) are up. */
+	app->net_eth_section = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+	gtk_widget_set_visible(app->net_eth_section, FALSE);
+	GtkWidget *eth_group = stg_group_new(TR("当前连接", "Current connection"), NULL);
+	app->net_eth_detail = NULL;
+	GtkWidget *eth_row = stg_make_row_ex("󰈀", TR("有线网络", "Wired network"),
+		TR("正在读取…", "Reading…"), conn_make_badge(TR("已连接", "Connected")),
+		&app->net_eth_detail);
+	gtk_box_append(GTK_BOX(eth_group), eth_row);
+	gtk_box_append(GTK_BOX(app->net_eth_section), eth_group);
+	gtk_box_append(GTK_BOX(wifi_page), app->net_eth_section);
+
+	/* Available networks heading + transient status line. */
+	GtkWidget *avail_head = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+	gtk_widget_set_margin_top(avail_head, 4);
+	app->net_wifi_count_lbl = gtk_label_new(TR("可用网络", "Available networks"));
+	gtk_widget_add_css_class(app->net_wifi_count_lbl, "stg-group-label");
+	gtk_widget_set_halign(app->net_wifi_count_lbl, GTK_ALIGN_START);
+	gtk_box_append(GTK_BOX(avail_head), app->net_wifi_count_lbl);
+	gtk_box_append(GTK_BOX(wifi_page), avail_head);
 
 	app->net_wifi_status_lbl = gtk_label_new("");
+	gtk_widget_add_css_class(app->net_wifi_status_lbl, "conn-status");
 	gtk_widget_set_halign(app->net_wifi_status_lbl, GTK_ALIGN_START);
-	gtk_label_set_ellipsize(GTK_LABEL(app->net_wifi_status_lbl), PANGO_ELLIPSIZE_END);
-	gtk_widget_add_css_class(app->net_wifi_status_lbl, "di-subtitle");
-	gtk_widget_set_margin_start(app->net_wifi_status_lbl, 4);
+	gtk_widget_set_hexpand(app->net_wifi_status_lbl, TRUE);
+	gtk_label_set_wrap(GTK_LABEL(app->net_wifi_status_lbl), TRUE);
+	gtk_label_set_wrap_mode(GTK_LABEL(app->net_wifi_status_lbl), PANGO_WRAP_WORD_CHAR);
 	gtk_widget_set_visible(app->net_wifi_status_lbl, FALSE);
+	gtk_box_append(GTK_BOX(wifi_page), app->net_wifi_status_lbl);
 
-	app->net_wifi_pw_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
-	gtk_widget_add_css_class(app->net_wifi_pw_box, "di-tonal-card");
+	app->net_wifi_list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+	gtk_widget_set_hexpand(app->net_wifi_list, TRUE);
+	gtk_box_append(GTK_BOX(wifi_page), app->net_wifi_list);
+	GtkWidget *wscroll = gtk_scrolled_window_new();
+	gtk_widget_add_css_class(wscroll, "stg-scroll");
+	gtk_widget_add_css_class(wscroll, "conn-edge-scroll");
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(wscroll),
+		GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(wscroll), FALSE);
+	gtk_widget_set_hexpand(wscroll, TRUE);
+	gtk_widget_set_vexpand(wscroll, TRUE);
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(wscroll), wifi_page);
+	gtk_stack_add_named(GTK_STACK(app->conn_sub_stack), wscroll, "wifi");
+
+	/* --------------------------------------------------------- Bluetooth page */
+	GtkWidget *bt_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+	gtk_widget_set_hexpand(bt_page, TRUE);
+	gtk_widget_set_margin_start(bt_page, 20);
+	gtk_widget_set_margin_end(bt_page, 20);
+	gtk_widget_set_margin_bottom(bt_page, 12);
+
+	GtkWidget *bt_ctrl = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+	gtk_widget_set_valign(bt_ctrl, GTK_ALIGN_CENTER);
+	GtkWidget *bt_scan = gtk_button_new_with_label("↻");
+	gtk_widget_add_css_class(bt_scan, "conn-icon-btn");
+	gtk_widget_set_tooltip_text(bt_scan, TR("扫描附近蓝牙设备", "Scan for devices"));
+	gtk_widget_set_focus_on_click(bt_scan, FALSE);
+	gtk_widget_set_cursor_from_name(bt_scan, "pointer");
+	g_signal_connect(bt_scan, "clicked", G_CALLBACK(on_bt_scan_clicked), app);
+	app->bt_sw = gtk_switch_new();
+	gtk_widget_add_css_class(app->bt_sw, "stg-switch");
+	gtk_widget_set_valign(app->bt_sw, GTK_ALIGN_CENTER);
+	g_signal_connect(app->bt_sw, "notify::active",
+		G_CALLBACK(on_bt_switch_toggled), app);
+	gtk_box_append(GTK_BOX(bt_ctrl), bt_scan);
+	gtk_box_append(GTK_BOX(bt_ctrl), app->bt_sw);
+
+	app->bt_detail_lbl = NULL;
+	GtkWidget *bt_hero = stg_make_row_ex("󰂯", TR("蓝牙", "Bluetooth"),
+		TR("正在读取状态…", "Reading status…"), bt_ctrl, &app->bt_detail_lbl);
+	gtk_box_append(GTK_BOX(bt_page), bt_hero);
+
+	GtkWidget *bt_head = gtk_label_new(TR("附近设备", "Nearby devices"));
+	gtk_widget_add_css_class(bt_head, "stg-group-label");
+	gtk_widget_set_halign(bt_head, GTK_ALIGN_START);
+	gtk_widget_set_margin_top(bt_head, 4);
+	gtk_box_append(GTK_BOX(bt_page), bt_head);
+
+	app->bt_status_lbl = gtk_label_new("");
+	gtk_widget_add_css_class(app->bt_status_lbl, "conn-status");
+	gtk_widget_set_halign(app->bt_status_lbl, GTK_ALIGN_START);
+	gtk_widget_set_hexpand(app->bt_status_lbl, TRUE);
+	gtk_label_set_wrap(GTK_LABEL(app->bt_status_lbl), TRUE);
+	gtk_label_set_wrap_mode(GTK_LABEL(app->bt_status_lbl), PANGO_WRAP_WORD_CHAR);
+	gtk_widget_set_visible(app->bt_status_lbl, FALSE);
+	gtk_box_append(GTK_BOX(bt_page), app->bt_status_lbl);
+
+	app->bt_list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+	gtk_widget_set_hexpand(app->bt_list, TRUE);
+	gtk_box_append(GTK_BOX(bt_page), app->bt_list);
+	GtkWidget *bscroll = gtk_scrolled_window_new();
+	gtk_widget_add_css_class(bscroll, "stg-scroll");
+	gtk_widget_add_css_class(bscroll, "conn-edge-scroll");
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(bscroll),
+		GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(bscroll), FALSE);
+	gtk_widget_set_hexpand(bscroll, TRUE);
+	gtk_widget_set_vexpand(bscroll, TRUE);
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(bscroll), bt_page);
+	gtk_stack_add_named(GTK_STACK(app->conn_sub_stack), bscroll, "bt");
+
+	gtk_box_append(GTK_BOX(root), app->conn_sub_stack);
+	gtk_overlay_set_child(GTK_OVERLAY(overlay), root);
+
+	/* ---------------------------------------------------------- Password modal */
+	app->net_wifi_pw_scrim = gtk_drawing_area_new();
+	gtk_widget_set_hexpand(app->net_wifi_pw_scrim, TRUE);
+	gtk_widget_set_vexpand(app->net_wifi_pw_scrim, TRUE);
+	gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(app->net_wifi_pw_scrim),
+		on_modal_scrim_draw, app, NULL);
+	gtk_widget_set_visible(app->net_wifi_pw_scrim, FALSE);
+	GtkGesture *scrim_click = gtk_gesture_click_new();
+	gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(scrim_click), GDK_BUTTON_PRIMARY);
+	g_signal_connect(scrim_click, "pressed",
+		G_CALLBACK(on_wifi_modal_scrim_pressed), app);
+	gtk_widget_add_controller(app->net_wifi_pw_scrim,
+		GTK_EVENT_CONTROLLER(scrim_click));
+	gtk_overlay_add_overlay(GTK_OVERLAY(overlay), app->net_wifi_pw_scrim);
+
+	app->net_wifi_pw_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+	gtk_widget_add_css_class(app->net_wifi_pw_box, "conn-modal-card");
+	gtk_widget_set_size_request(app->net_wifi_pw_box, 380, -1);
+	gtk_widget_set_halign(app->net_wifi_pw_box, GTK_ALIGN_CENTER);
+	gtk_widget_set_valign(app->net_wifi_pw_box, GTK_ALIGN_CENTER);
 	gtk_widget_set_visible(app->net_wifi_pw_box, FALSE);
 
-	GtkWidget *pw_head = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 	app->net_wifi_pw_title = gtk_label_new("");
-	gtk_widget_set_hexpand(app->net_wifi_pw_title, TRUE);
+	gtk_widget_add_css_class(app->net_wifi_pw_title, "conn-modal-title");
 	gtk_widget_set_halign(app->net_wifi_pw_title, GTK_ALIGN_START);
 	gtk_label_set_ellipsize(GTK_LABEL(app->net_wifi_pw_title), PANGO_ELLIPSIZE_END);
-	gtk_widget_add_css_class(app->net_wifi_pw_title, "di-subtitle");
-
-	GtkWidget *pw_cancel = gtk_button_new_with_label("✕");
-	gtk_widget_add_css_class(pw_cancel, "di-chip");
-	gtk_widget_set_cursor_from_name(pw_cancel, "pointer");
-	g_signal_connect(pw_cancel, "clicked", G_CALLBACK(on_wifi_pw_cancel), app);
-	gtk_box_append(GTK_BOX(pw_head), app->net_wifi_pw_title);
-	gtk_box_append(GTK_BOX(pw_head), pw_cancel);
-
-	GtkWidget *pw_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-	GtkWidget *pw_wrap = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-	gtk_widget_set_hexpand(pw_wrap, TRUE);
-	gtk_widget_add_css_class(pw_wrap, "di-search-wrap");
+	GtkWidget *pw_sub = gtk_label_new(TR("输入 Wi-Fi 密码以连接", "Enter the Wi-Fi password to join"));
+	gtk_widget_add_css_class(pw_sub, "conn-modal-sub");
+	gtk_widget_set_halign(pw_sub, GTK_ALIGN_START);
+	app->net_wifi_pw_msg = gtk_label_new("");
+	gtk_widget_add_css_class(app->net_wifi_pw_msg, "conn-modal-msg");
+	gtk_widget_set_halign(app->net_wifi_pw_msg, GTK_ALIGN_START);
+	gtk_label_set_wrap(GTK_LABEL(app->net_wifi_pw_msg), TRUE);
+	gtk_label_set_wrap_mode(GTK_LABEL(app->net_wifi_pw_msg), PANGO_WRAP_WORD_CHAR);
+	gtk_widget_set_visible(app->net_wifi_pw_msg, FALSE);
 
 	app->net_wifi_pw_entry = gtk_entry_new();
+	gtk_widget_add_css_class(app->net_wifi_pw_entry, "stg-entry");
 	gtk_widget_set_hexpand(app->net_wifi_pw_entry, TRUE);
-	gtk_widget_add_css_class(app->net_wifi_pw_entry, "di-search");
 	gtk_entry_set_visibility(GTK_ENTRY(app->net_wifi_pw_entry), FALSE);
 	gtk_entry_set_invisible_char(GTK_ENTRY(app->net_wifi_pw_entry), 0x2022);
 	gtk_entry_set_placeholder_text(GTK_ENTRY(app->net_wifi_pw_entry),
 		TR("输入 Wi-Fi 密码…", "Wi-Fi password…"));
-	g_signal_connect(app->net_wifi_pw_entry, "activate", G_CALLBACK(on_wifi_pw_submit), app);
-	gtk_box_append(GTK_BOX(pw_wrap), app->net_wifi_pw_entry);
+	g_signal_connect(app->net_wifi_pw_entry, "activate",
+		G_CALLBACK(on_wifi_pw_submit), app);
+	island_entry_watch_focus(app, app->net_wifi_pw_entry);
 
+	GtkWidget *pw_actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+	gtk_widget_set_halign(pw_actions, GTK_ALIGN_END);
+	gtk_widget_set_margin_top(pw_actions, 4);
+	GtkWidget *pw_cancel = gtk_button_new_with_label(TR("取消", "Cancel"));
+	gtk_widget_add_css_class(pw_cancel, "conn-btn-ghost");
+	gtk_widget_set_focus_on_click(pw_cancel, FALSE);
+	gtk_widget_set_cursor_from_name(pw_cancel, "pointer");
+	g_signal_connect(pw_cancel, "clicked", G_CALLBACK(on_wifi_pw_cancel), app);
 	app->net_wifi_pw_btn = gtk_button_new_with_label(TR("连接", "Join"));
-	gtk_widget_add_css_class(app->net_wifi_pw_btn, "di-chip");
-	gtk_widget_add_css_class(app->net_wifi_pw_btn, "di-chip-active");
+	gtk_widget_add_css_class(app->net_wifi_pw_btn, "conn-btn-primary");
+	gtk_widget_set_focus_on_click(app->net_wifi_pw_btn, FALSE);
 	gtk_widget_set_cursor_from_name(app->net_wifi_pw_btn, "pointer");
-	g_signal_connect(app->net_wifi_pw_btn, "clicked", G_CALLBACK(on_wifi_pw_submit), app);
+	g_signal_connect(app->net_wifi_pw_btn, "clicked",
+		G_CALLBACK(on_wifi_pw_submit), app);
+	gtk_box_append(GTK_BOX(pw_actions), pw_cancel);
+	gtk_box_append(GTK_BOX(pw_actions), app->net_wifi_pw_btn);
 
-	gtk_box_append(GTK_BOX(pw_row), pw_wrap);
-	gtk_box_append(GTK_BOX(pw_row), app->net_wifi_pw_btn);
-	gtk_box_append(GTK_BOX(app->net_wifi_pw_box), pw_head);
-	gtk_box_append(GTK_BOX(app->net_wifi_pw_box), pw_row);
+	gtk_box_append(GTK_BOX(app->net_wifi_pw_box), app->net_wifi_pw_title);
+	gtk_box_append(GTK_BOX(app->net_wifi_pw_box), pw_sub);
+	gtk_box_append(GTK_BOX(app->net_wifi_pw_box), app->net_wifi_pw_msg);
+	gtk_box_append(GTK_BOX(app->net_wifi_pw_box), app->net_wifi_pw_entry);
+	gtk_box_append(GTK_BOX(app->net_wifi_pw_box), pw_actions);
+	gtk_overlay_add_overlay(GTK_OVERLAY(overlay), app->net_wifi_pw_box);
 
-	gtk_box_append(GTK_BOX(wtab), eth_card);
-	gtk_box_append(GTK_BOX(wtab), hero);
-	gtk_box_append(GTK_BOX(wtab), app->net_wifi_status_lbl);
-	gtk_box_append(GTK_BOX(wtab), app->net_wifi_pw_box);
-	gtk_box_append(GTK_BOX(wtab), wscroll);
-
-	/* Bluetooth Tab */
-	GtkWidget *btab = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
-	GtkWidget *bhero = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-	gtk_widget_add_css_class(bhero, "di-tonal-card");
-	GtkWidget *bbadge = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-	gtk_widget_add_css_class(bbadge, "di-badge-circle");
-	gtk_widget_set_valign(bbadge, GTK_ALIGN_CENTER);
-	GtkWidget *bico = make_vector_icon(app, app->h_bt, NULL, 16, ICON_ON_PRIMARY_CONT);
-	gtk_widget_set_hexpand(bico, TRUE);
-	gtk_box_append(GTK_BOX(bbadge), bico);
-
-	GtkWidget *btxt = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
-	gtk_widget_set_hexpand(btxt, TRUE);
-	GtkWidget *blbl = gtk_label_new(TR("蓝牙", "Bluetooth"));
-	gtk_widget_set_halign(blbl, GTK_ALIGN_START);
-	gtk_widget_add_css_class(blbl, "di-title");
-	app->bt_detail_lbl = gtk_label_new("--");
-	gtk_widget_set_halign(app->bt_detail_lbl, GTK_ALIGN_START);
-	gtk_widget_add_css_class(app->bt_detail_lbl, "di-subtitle");
-	gtk_box_append(GTK_BOX(btxt), blbl);
-	gtk_box_append(GTK_BOX(btxt), app->bt_detail_lbl);
-
-	GtkWidget *bt_scan_btn = gtk_button_new();
-	gtk_widget_add_css_class(bt_scan_btn, "di-icon-btn");
-	gtk_widget_set_cursor_from_name(bt_scan_btn, "pointer");
-	gtk_button_set_child(GTK_BUTTON(bt_scan_btn),
-		make_vector_icon(app, NULL, SVG_REFRESH, 15, ICON_ON_SURFACE));
-	g_signal_connect(bt_scan_btn, "clicked", G_CALLBACK(on_bt_scan_clicked), app);
-
-	app->bt_sw = gtk_switch_new();
-	gtk_widget_set_valign(app->bt_sw, GTK_ALIGN_CENTER);
-	g_signal_connect(app->bt_sw, "notify::active", G_CALLBACK(on_bt_switch_toggled), app);
-	gtk_box_append(GTK_BOX(bhero), bbadge);
-	gtk_box_append(GTK_BOX(bhero), btxt);
-	gtk_box_append(GTK_BOX(bhero), bt_scan_btn);
-	gtk_box_append(GTK_BOX(bhero), app->bt_sw);
-
-	app->bt_status_lbl = gtk_label_new("");
-	gtk_widget_set_halign(app->bt_status_lbl, GTK_ALIGN_START);
-	gtk_label_set_ellipsize(GTK_LABEL(app->bt_status_lbl), PANGO_ELLIPSIZE_END);
-	gtk_widget_add_css_class(app->bt_status_lbl, "di-subtitle");
-	gtk_widget_set_margin_start(app->bt_status_lbl, 4);
-	gtk_widget_set_visible(app->bt_status_lbl, FALSE);
-
-	app->bt_list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 5);
-	GtkWidget *bscroll = gtk_scrolled_window_new();
-	gtk_widget_set_vexpand(bscroll, TRUE);
-	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(bscroll),
-		GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(bscroll), app->bt_list);
-	gtk_box_append(GTK_BOX(btab), bhero);
-	gtk_box_append(GTK_BOX(btab), app->bt_status_lbl);
-	gtk_box_append(GTK_BOX(btab), bscroll);
-
-	/* Wrap Wi-Fi list in radial hub / list stack */
-	app->conn_wifi_mode_stack = gtk_stack_new();
-	gtk_stack_set_transition_type(GTK_STACK(app->conn_wifi_mode_stack), GTK_STACK_TRANSITION_TYPE_CROSSFADE);
-	gtk_stack_set_transition_duration(GTK_STACK(app->conn_wifi_mode_stack), 100);
-	GtkWidget *whub_ov = gtk_overlay_new();
-	app->conn_wifi_hub_area = gtk_drawing_area_new();
-	gtk_widget_set_hexpand(app->conn_wifi_hub_area, TRUE);
-	gtk_widget_set_vexpand(app->conn_wifi_hub_area, TRUE);
-	gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(app->conn_wifi_hub_area), on_radial_wifi_draw, app, NULL);
-	{
-		GtkGesture *wdrag = gtk_gesture_drag_new();
-		gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(wdrag), GDK_BUTTON_PRIMARY);
-		g_signal_connect(wdrag, "drag-begin", G_CALLBACK(on_wifi_orbit_drag_begin), app);
-		g_signal_connect(wdrag, "drag-update", G_CALLBACK(on_wifi_orbit_drag_update), app);
-		g_signal_connect(wdrag, "drag-end", G_CALLBACK(on_wifi_orbit_drag_end), app);
-		gtk_widget_add_controller(app->conn_wifi_hub_area, GTK_EVENT_CONTROLLER(wdrag));
-		GtkEventController *wscroll = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
-		g_signal_connect(wscroll, "scroll", G_CALLBACK(on_wifi_orbit_scroll), app);
-		gtk_widget_add_controller(app->conn_wifi_hub_area, wscroll);
-	}
-	gtk_overlay_set_child(GTK_OVERLAY(whub_ov), app->conn_wifi_hub_area);
-	GtkWidget *wlist_btn = gtk_button_new_with_label(TR("扫描 / 列表", "Scan List"));
-	gtk_widget_add_css_class(wlist_btn, "di-chip");
-	gtk_widget_set_halign(wlist_btn, GTK_ALIGN_END);
-	gtk_widget_set_valign(wlist_btn, GTK_ALIGN_START);
-	gtk_widget_set_margin_top(wlist_btn, 10);
-	gtk_widget_set_margin_end(wlist_btn, 10);
-	g_signal_connect(wlist_btn, "clicked", G_CALLBACK(on_conn_toggle_wifi_list), app);
-	gtk_overlay_add_overlay(GTK_OVERLAY(whub_ov), wlist_btn);
-	GtkWidget *wback_btn = gtk_button_new_with_label(TR("← 返回节点图", "← Hub View"));
-	gtk_widget_add_css_class(wback_btn, "di-chip");
-	gtk_widget_set_halign(wback_btn, GTK_ALIGN_START);
-	g_signal_connect(wback_btn, "clicked", G_CALLBACK(on_conn_toggle_wifi_list), app);
-	gtk_box_prepend(GTK_BOX(wtab), wback_btn);
-	gtk_stack_add_named(GTK_STACK(app->conn_wifi_mode_stack), whub_ov, "hub");
-	gtk_stack_add_named(GTK_STACK(app->conn_wifi_mode_stack), wtab, "list");
-
-	/* Wrap Bluetooth list in radial hub / list stack */
-	app->conn_bt_mode_stack = gtk_stack_new();
-	gtk_stack_set_transition_type(GTK_STACK(app->conn_bt_mode_stack), GTK_STACK_TRANSITION_TYPE_CROSSFADE);
-	gtk_stack_set_transition_duration(GTK_STACK(app->conn_bt_mode_stack), 100);
-	GtkWidget *bhub_ov = gtk_overlay_new();
-	app->conn_bt_hub_area = gtk_drawing_area_new();
-	gtk_widget_set_hexpand(app->conn_bt_hub_area, TRUE);
-	gtk_widget_set_vexpand(app->conn_bt_hub_area, TRUE);
-	gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(app->conn_bt_hub_area), on_radial_bt_draw, app, NULL);
-	{
-		GtkGesture *bdrag = gtk_gesture_drag_new();
-		gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(bdrag), GDK_BUTTON_PRIMARY);
-		g_signal_connect(bdrag, "drag-begin", G_CALLBACK(on_bt_orbit_drag_begin), app);
-		g_signal_connect(bdrag, "drag-update", G_CALLBACK(on_bt_orbit_drag_update), app);
-		g_signal_connect(bdrag, "drag-end", G_CALLBACK(on_bt_orbit_drag_end), app);
-		gtk_widget_add_controller(app->conn_bt_hub_area, GTK_EVENT_CONTROLLER(bdrag));
-		GtkEventController *bscroll = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
-		g_signal_connect(bscroll, "scroll", G_CALLBACK(on_bt_orbit_scroll), app);
-		gtk_widget_add_controller(app->conn_bt_hub_area, bscroll);
-	}
-	gtk_overlay_set_child(GTK_OVERLAY(bhub_ov), app->conn_bt_hub_area);
-	GtkWidget *blist_btn = gtk_button_new_with_label(TR("扫描 / 列表", "Scan List"));
-	gtk_widget_add_css_class(blist_btn, "di-chip");
-	gtk_widget_set_halign(blist_btn, GTK_ALIGN_END);
-	gtk_widget_set_valign(blist_btn, GTK_ALIGN_START);
-	gtk_widget_set_margin_top(blist_btn, 10);
-	gtk_widget_set_margin_end(blist_btn, 10);
-	g_signal_connect(blist_btn, "clicked", G_CALLBACK(on_conn_toggle_bt_list), app);
-	gtk_overlay_add_overlay(GTK_OVERLAY(bhub_ov), blist_btn);
-	GtkWidget *bback_btn = gtk_button_new_with_label(TR("← 返回节点图", "← Hub View"));
-	gtk_widget_add_css_class(bback_btn, "di-chip");
-	gtk_widget_set_halign(bback_btn, GTK_ALIGN_START);
-	g_signal_connect(bback_btn, "clicked", G_CALLBACK(on_conn_toggle_bt_list), app);
-	gtk_box_prepend(GTK_BOX(btab), bback_btn);
-	gtk_stack_add_named(GTK_STACK(app->conn_bt_mode_stack), bhub_ov, "hub");
-	gtk_stack_add_named(GTK_STACK(app->conn_bt_mode_stack), btab, "list");
-
-	gtk_stack_add_named(GTK_STACK(app->conn_sub_stack), app->conn_wifi_mode_stack, "wifi");
-	gtk_stack_add_named(GTK_STACK(app->conn_sub_stack), app->conn_bt_mode_stack, "bt");
-
-	/* Bottom centered pill switcher + bottom-right radio power circle */
-	GtkWidget *bot_bar = gtk_center_box_new();
-	GtkWidget *seg_wrap = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-	gtk_widget_add_css_class(seg_wrap, "conn-seg-wrap");
-	app->conn_seg_wifi = gtk_button_new_with_label("Wi-Fi");
-	app->conn_seg_bt = gtk_button_new_with_label(TR("蓝牙", "Bluetooth"));
-	gtk_widget_add_css_class(app->conn_seg_wifi, "di-chip");
-	gtk_widget_add_css_class(app->conn_seg_wifi, "di-chip-active");
-	gtk_widget_add_css_class(app->conn_seg_bt, "di-chip");
-	gtk_widget_set_size_request(app->conn_seg_wifi, 118, -1);
-	gtk_widget_set_size_request(app->conn_seg_bt, 118, -1);
-	g_signal_connect(app->conn_seg_wifi, "clicked", G_CALLBACK(on_conn_seg_wifi_clicked), app);
-	g_signal_connect(app->conn_seg_bt, "clicked", G_CALLBACK(on_conn_seg_bt_clicked), app);
-	gtk_box_append(GTK_BOX(seg_wrap), app->conn_seg_wifi);
-	gtk_box_append(GTK_BOX(seg_wrap), app->conn_seg_bt);
-
-	app->conn_pwr_btn = gtk_button_new();
-	gtk_widget_add_css_class(app->conn_pwr_btn, "conn-pwr-btn");
-	gtk_button_set_child(GTK_BUTTON(app->conn_pwr_btn),
-		make_vector_icon(app, NULL, SVG_PWR_BOLD, 16, ICON_ON_PRIMARY));
-	g_signal_connect(app->conn_pwr_btn, "clicked", G_CALLBACK(on_conn_pwr_clicked), app);
-
-	gtk_center_box_set_center_widget(GTK_CENTER_BOX(bot_bar), seg_wrap);
-	gtk_center_box_set_end_widget(GTK_CENTER_BOX(bot_bar), app->conn_pwr_btn);
-
-	gtk_box_append(GTK_BOX(page), app->conn_sub_stack);
-	gtk_box_append(GTK_BOX(page), bot_bar);
-	return page;
+	return overlay;
 }
 
 static GtkWidget *build_audio_page(struct bar_app *app) {
@@ -7028,22 +9935,14 @@ static void vinyl_draw_disc(cairo_t *cr, struct bar_app *app, double cx, double 
 	cairo_arc(cr, 0.0, 0.0, cover_r, 0.0, 2.0 * G_PI);
 	cairo_clip(cr);
 	if (app->media_art_tex) {
-		GdkTexture *tex = app->media_art_tex;
-		int tw = gdk_texture_get_width(tex);
-		int th = gdk_texture_get_height(tex);
-		if (tw > 0 && th > 0) {
-			cairo_surface_t *cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, tw, th);
-			if (cs) {
-				gdk_texture_download(tex,
-					cairo_image_surface_get_data(cs),
-					(gsize)cairo_image_surface_get_stride(cs));
-				cairo_surface_mark_dirty(cs);
-				double sc = fmax((cover_r * 2.0) / (double)tw, (cover_r * 2.0) / (double)th);
-				cairo_scale(cr, sc, sc);
-				cairo_set_source_surface(cr, cs, -(double)tw * 0.5, -(double)th * 0.5);
-				cairo_paint(cr);
-				cairo_surface_destroy(cs);
-			}
+		cairo_surface_t *cs = media_art_surface_get(app);
+		if (cs) {
+			double sw = (double)app->media_art_surf_w;
+			double sh = (double)app->media_art_surf_h;
+			double sc = fmax((cover_r * 2.0) / sw, (cover_r * 2.0) / sh);
+			cairo_scale(cr, sc, sc);
+			cairo_set_source_surface(cr, cs, -sw * 0.5, -sh * 0.5);
+			cairo_paint(cr);
 		}
 	} else {
 		vinyl_draw_fallback_cover(cr, cover_r);
@@ -7388,16 +10287,16 @@ static void on_media_vinyl_full_draw(GtkDrawingArea *area, cairo_t *cr, int widt
 
 	bool is_light = app->is_light_theme;
 	if (is_light) {
-		vinyl_draw_text_ellipsized(cr, title_s, "Sans Bold 15.0",
+		vinyl_draw_text_ellipsized(cr, title_s, "Bricolage Grotesque Bold 15.0",
 			text_x, pad + ch * 0.27, text_max_w,
 			app->m3.on_surface[0], app->m3.on_surface[1], app->m3.on_surface[2], 0.96);
-		vinyl_draw_text_ellipsized(cr, artist_s, "Sans 10.5",
+		vinyl_draw_text_ellipsized(cr, artist_s, "Bricolage Grotesque 10.5",
 			text_x, pad + ch * 0.44, text_max_w,
 			app->m3.on_surface_variant[0], app->m3.on_surface_variant[1], app->m3.on_surface_variant[2], 0.84);
 	} else {
-		vinyl_draw_text_ellipsized(cr, title_s, "Sans Bold 15.0",
+		vinyl_draw_text_ellipsized(cr, title_s, "Bricolage Grotesque Bold 15.0",
 			text_x, pad + ch * 0.27, text_max_w, 0.98, 0.99, 1.0, 1.0);
-		vinyl_draw_text_ellipsized(cr, artist_s, "Sans 10.5",
+		vinyl_draw_text_ellipsized(cr, artist_s, "Bricolage Grotesque 10.5",
 			text_x, pad + ch * 0.44, text_max_w, 0.84, 0.89, 0.93, 0.72);
 	}
 
@@ -7452,31 +10351,7 @@ static GtkWidget *build_media_page(struct bar_app *app) {
 	return page;
 }
 
-static gboolean __attribute__((unused)) on_block_scroll(GtkEventControllerScroll *ctrl,
-		double dx, double dy, gpointer data) {
-	(void)ctrl; (void)dx; (void)dy; (void)data;
-	return TRUE;
-}
 
-static void __attribute__((unused)) disable_scroll_controllers(GtkWidget *w) {
-	GListModel *ctrls = gtk_widget_observe_controllers(w);
-	if (ctrls) {
-		guint n = g_list_model_get_n_items(ctrls);
-		for (guint i = 0; i < n; i++) {
-			gpointer item = g_list_model_get_item(ctrls, i);
-			if (GTK_IS_EVENT_CONTROLLER_SCROLL(item)) {
-				gtk_event_controller_set_propagation_phase(
-					GTK_EVENT_CONTROLLER(item), GTK_PHASE_NONE);
-			}
-			g_object_unref(item);
-		}
-		g_object_unref(ctrls);
-	}
-	for (GtkWidget *c = gtk_widget_get_first_child(w); c;
-			c = gtk_widget_get_next_sibling(c)) {
-		disable_scroll_controllers(c);
-	}
-}
 
 static int cal_days_in_month(int year, int month0) {
 	static const int dm[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
@@ -7549,7 +10424,7 @@ static void on_clock_dashboard_draw(GtkDrawingArea *area, cairo_t *cr, int width
 		gpointer user_data) {
 	(void)area;
 	struct bar_app *app = user_data;
-	if (app && app->bar_style == 2) {
+	if (false) {
 		on_style2_clock_draw(cr, width, height, app);
 		return;
 	}
@@ -7589,7 +10464,7 @@ static void on_clock_dashboard_draw(GtkDrawingArea *area, cairo_t *cr, int width
 	snprintf(yr_txt, sizeof(yr_txt), " %d", disp_y);
 
 	PangoLayout *pl = pango_cairo_create_layout(cr);
-	PangoFontDescription *fd = pango_font_description_from_string("Sans Bold 13");
+	PangoFontDescription *fd = pango_font_description_from_string("Bricolage Grotesque Bold 13");
 	pango_layout_set_font_description(pl, fd);
 	pango_layout_set_text(pl, mh_txt, -1);
 	int mw = 0, mh = 0;
@@ -7599,7 +10474,7 @@ static void on_clock_dashboard_draw(GtkDrawingArea *area, cairo_t *cr, int width
 	pango_cairo_show_layout(cr, pl);
 
 	pango_font_description_free(fd);
-	fd = pango_font_description_from_string("Sans 12");
+	fd = pango_font_description_from_string("Bricolage Grotesque 12");
 	pango_layout_set_font_description(pl, fd);
 	pango_layout_set_text(pl, yr_txt, -1);
 	cairo_set_source_rgba(cr, m->on_surface_variant[0], m->on_surface_variant[1], m->on_surface_variant[2], 0.80);
@@ -7610,7 +10485,7 @@ static void on_clock_dashboard_draw(GtkDrawingArea *area, cairo_t *cr, int width
 	double cell_w = (left_w - pad_x) / 7.0;
 	double wd_y = 40.0;
 	pango_font_description_free(fd);
-	fd = pango_font_description_from_string("Sans 9.5");
+	fd = pango_font_description_from_string("Bricolage Grotesque 9.5");
 	pango_layout_set_font_description(pl, fd);
 	for (int i = 0; i < 7; i++) {
 		pango_layout_set_text(pl, TR(zh_wd[i], en_wd[i]), -1);
@@ -7648,7 +10523,7 @@ static void on_clock_dashboard_draw(GtkDrawingArea *area, cairo_t *cr, int width
 		char dbuf[8];
 		snprintf(dbuf, sizeof(dbuf), "%d", d);
 		pango_font_description_free(fd);
-		fd = pango_font_description_from_string(is_today ? "Sans Bold 10" : "Sans 10");
+		fd = pango_font_description_from_string(is_today ? "Bricolage Grotesque Bold 10" : "Bricolage Grotesque 10");
 		pango_layout_set_font_description(pl, fd);
 		pango_layout_set_text(pl, dbuf, -1);
 		int tw = 0, th = 0;
@@ -7677,7 +10552,7 @@ static void on_clock_dashboard_draw(GtkDrawingArea *area, cairo_t *cr, int width
 
 	double top_y = 26.0;
 	pango_font_description_free(fd);
-	fd = pango_font_description_from_string("Sans Bold 13");
+	fd = pango_font_description_from_string("Bricolage Grotesque Bold 13");
 	pango_layout_set_font_description(pl, fd);
 	pango_layout_set_text(pl, dstr, -1);
 	int dw = 0, dh = 0;
@@ -7703,7 +10578,7 @@ static void on_clock_dashboard_draw(GtkDrawingArea *area, cairo_t *cr, int width
 	snprintf(hh_s, sizeof(hh_s), "%02d", tm_now.tm_hour);
 	snprintf(mm_s, sizeof(mm_s), ":%02d", tm_now.tm_min);
 	pango_font_description_free(fd);
-	fd = pango_font_description_from_string("Sans Bold 46");
+	fd = pango_font_description_from_string("Bricolage Grotesque Bold 46");
 	pango_layout_set_font_description(pl, fd);
 	pango_layout_set_text(pl, hh_s, -1);
 	int hhw = 0, hhh = 0;
@@ -7747,7 +10622,7 @@ static void on_clock_dashboard_draw(GtkDrawingArea *area, cairo_t *cr, int width
 	}
 
 	pango_font_description_free(fd);
-	fd = pango_font_description_from_string("Sans 9.5");
+	fd = pango_font_description_from_string("Bricolage Grotesque 9.5");
 	pango_layout_set_font_description(pl, fd);
 
 	/* Today bar */
@@ -7877,13 +10752,339 @@ static void on_power_action_clicked(GtkButton *btn, gpointer user_data) {
 	}
 }
 
+/* ============================================================================
+ * Reference card helpers: vector icons, close chip, notification placeholder
+ * and the 2px countdown progress line. Everything is drawn with cairo / SVG
+ * (no emoji or icon-font glyphs), so the cards stay crisp and grayscale.
+ * ========================================================================== */
+
+static void ref_svg_draw(cairo_t *cr, RsvgHandle *h, double x, double y,
+		double w, double hgt, double r, double g, double b, double a) {
+	if (!h || w <= 0.0 || hgt <= 0.0 || a <= 0.001) return;
+	cairo_save(cr);
+	cairo_translate(cr, x, y);
+	cairo_push_group(cr);
+	RsvgRectangle vp = { 0.0, 0.0, w, hgt };
+	GError *err = NULL;
+	bool ok = rsvg_handle_render_document(h, cr, &vp, &err);
+	if (err) g_error_free(err);
+	if (ok) {
+		cairo_set_operator(cr, CAIRO_OPERATOR_IN);
+		cairo_set_source_rgba(cr, r, g, b, a);
+		cairo_paint(cr);
+	}
+	cairo_pop_group_to_source(cr);
+	cairo_paint(cr);
+	cairo_restore(cr);
+}
+
+static RsvgHandle *ref_svg_music(void) {
+	static RsvgHandle *h = NULL;
+	if (!h) {
+		h = load_svg_mem_handle(
+			"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>"
+			"<path fill='#fff' d='M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4"
+			"s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z'/>"
+			"</svg>");
+	}
+	return h;
+}
+
+static RsvgHandle *ref_svg_phone(bool incoming) {
+	static RsvgHandle *h_plain = NULL;
+	static RsvgHandle *h_incoming = NULL;
+	RsvgHandle **slot = incoming ? &h_incoming : &h_plain;
+	if (!*slot) {
+		if (incoming) {
+			*slot = load_svg_mem_handle(
+				"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>"
+				"<path fill='#fff' d='M6.62 10.79c1.44 2.83 3.76 5.14 6.59 6.59l2.2-2.2"
+				"c.27-.27.67-.36 1.02-.24 1.12.37 2.33.57 3.57.57.55 0 1 .45 1 1V20c0 .55-.45 1-1 1"
+				"-9.39 0-17-7.61-17-17 0-.55.45-1 1-1h3.5c.55 0 1 .45 1 1 0 1.25.2 2.45.57 3.57"
+				".11.35.03.74-.25 1.02l-2.2 2.2z'/>"
+				"<g transform='translate(10.5,1) scale(0.5)'>"
+				"<path fill='#fff' d='M20 5.41L18.59 4 7 15.59V9H5v10h10v-2H8.41L20 5.41z'/>"
+				"</g></svg>");
+		} else {
+			*slot = load_svg_mem_handle(
+				"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>"
+				"<path fill='#fff' d='M6.62 10.79c1.44 2.83 3.76 5.14 6.59 6.59l2.2-2.2"
+				"c.27-.27.67-.36 1.02-.24 1.12.37 2.33.57 3.57.57.55 0 1 .45 1 1V20c0 .55-.45 1-1 1"
+				"-9.39 0-17-7.61-17-17 0-.55.45-1 1-1h3.5c.55 0 1 .45 1 1 0 1.25.2 2.45.57 3.57"
+				".11.35.03.74-.25 1.02l-2.2 2.2z'/>"
+				"</svg>");
+		}
+	}
+	return *slot;
+}
+
+static RsvgHandle *ref_svg_hangup(void) {
+	static RsvgHandle *h = NULL;
+	if (!h) {
+		h = load_svg_mem_handle(
+			"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>"
+			"<path fill='#fff' d='M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12"
+			"-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08c-.18-.17-.29-.42-.29-.7"
+			" 0-.28.11-.53.29-.71C3.34 8.78 7.46 7 12 7s8.66 1.78 11.71 4.67c.18.18.29.43.29.71"
+			" 0 .28-.11.53-.29.71l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.11-.7-.28-.79-.74"
+			"-1.69-1.36-2.67-1.85-.33-.16-.56-.5-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z'/>"
+			"</svg>");
+	}
+	return h;
+}
+
+static void ref_draw_close_x(cairo_t *cr, double cx, double cy, double half,
+		double lw, double r, double g, double b, double a) {
+	cairo_save(cr);
+	cairo_set_source_rgba(cr, r, g, b, a);
+	cairo_set_line_width(cr, lw);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	cairo_move_to(cr, cx - half, cy - half);
+	cairo_line_to(cr, cx + half, cy + half);
+	cairo_move_to(cr, cx + half, cy - half);
+	cairo_line_to(cr, cx - half, cy + half);
+	cairo_stroke(cr);
+	cairo_restore(cr);
+}
+
+/* Small round close chip; the call hit test uses x >= w-44, y <= 40, which
+ * always covers this 26px chip placed at (w-28, 26). */
+static void ref_draw_close_chip(cairo_t *cr, double cx, double cy, double radius,
+		double bg_a, double fg_a) {
+	cairo_arc(cr, cx, cy, radius, 0.0, 2.0 * M_PI);
+	cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, bg_a);
+	cairo_fill(cr);
+	ref_draw_close_x(cr, cx, cy, radius * 0.36, 1.4, 0.90, 0.90, 0.90, fg_a);
+}
+
+static void ref_draw_text_spaced(cairo_t *cr, const char *txt, double x, double y,
+		double max_w, const char *font, double spacing,
+		double r, double g, double b, double a, int align) {
+	if (!txt || !txt[0]) return;
+	PangoLayout *pl = pango_cairo_create_layout(cr);
+	PangoFontDescription *fd = pango_font_description_from_string(font);
+	pango_layout_set_font_description(pl, fd);
+	pango_layout_set_text(pl, txt, -1);
+	PangoAttrList *attrs = pango_attr_list_new();
+	pango_attr_list_insert(attrs,
+		pango_attr_letter_spacing_new((int)(spacing * PANGO_SCALE)));
+	pango_layout_set_attributes(pl, attrs);
+	pango_attr_list_unref(attrs);
+	if (max_w > 10.0) {
+		pango_layout_set_width(pl, (int)(max_w * PANGO_SCALE));
+		pango_layout_set_ellipsize(pl, PANGO_ELLIPSIZE_END);
+		pango_layout_set_single_paragraph_mode(pl, TRUE);
+	}
+	int pw = 0, ph = 0;
+	pango_layout_get_pixel_size(pl, &pw, &ph);
+	double dx = x;
+	if (align == 1) dx = x - pw * 0.5;
+	else if (align == 2) dx = x - pw;
+	cairo_set_source_rgba(cr, r, g, b, a);
+	cairo_move_to(cr, dx, y - ph * 0.5);
+	pango_cairo_show_layout(cr, pl);
+	pango_font_description_free(fd);
+	g_object_unref(pl);
+}
+
+static void ref_notif_fallback_draw(GtkDrawingArea *area, cairo_t *cr,
+		int w, int h, gpointer data) {
+	(void)area;
+	(void)data;
+	double sz = fmin((double)w, (double)h);
+	double isz = sz * 0.50;
+	if (isz < 14.0) isz = 14.0;
+	ref_svg_draw(cr, ref_svg_music(),
+		((double)w - isz) * 0.5, ((double)h - isz) * 0.5, isz, isz,
+		0.90, 0.90, 0.90, 0.94);
+}
+
+static void ref_notif_progress_draw(GtkDrawingArea *area, cairo_t *cr,
+		int w, int h, gpointer data) {
+	(void)area;
+	(void)data;
+	if (w <= 0 || h <= 0) return;
+	double bh = 2.0;
+	double y = ((double)h - bh) * 0.5;
+	if (y < 0.0) y = 0.0;
+	cairo_rounded_rect(cr, 0.0, y, (double)w, bh, 1.0);
+	cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.12);
+	cairo_fill(cr);
+	double ratio = clamp_d(ref_notif_prog_ratio, 0.0, 1.0);
+	if (ratio > 0.004) {
+		double fw = (double)w * ratio;
+		if (fw < 2.0) fw = 2.0;
+		if (fw > (double)w) fw = (double)w;
+		cairo_rounded_rect(cr, 0.0, y, fw, bh, 1.0);
+		cairo_set_source_rgba(cr, 0.96, 0.96, 0.96, 0.94);
+		cairo_fill(cr);
+	}
+}
+
+static GtkWidget *build_call_page(struct bar_app *app) {
+	GtkWidget *area = gtk_drawing_area_new();
+	gtk_widget_set_hexpand(area, TRUE);
+	gtk_widget_set_vexpand(area, TRUE);
+	gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), on_call_card_draw, app, NULL);
+	GtkGesture *click = gtk_gesture_click_new();
+	g_signal_connect(click, "pressed", G_CALLBACK(on_call_card_pressed), app);
+	gtk_widget_add_controller(area, GTK_EVENT_CONTROLLER(click));
+	app->call_page = area;
+	return area;
+}
+
+static GtkWidget *build_device_page(struct bar_app *app) {
+	GtkWidget *area = gtk_drawing_area_new();
+	gtk_widget_set_hexpand(area, TRUE);
+	gtk_widget_set_vexpand(area, TRUE);
+	gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), on_device_card_draw, app, NULL);
+	app->device_page = area;
+	return area;
+}
+
+static GtkWidget *build_notify_page(struct bar_app *app) {
+	GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_widget_add_css_class(page, "ref-notify-page");
+	gtk_widget_set_hexpand(page, TRUE);
+	gtk_widget_set_vexpand(page, TRUE);
+
+	/* Main row: 44x44 rounded app-icon tile + app/title/body column. */
+	GtkWidget *main_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 14);
+	gtk_widget_set_hexpand(main_row, TRUE);
+
+	GtkWidget *icon_tile = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	/* Homogeneous so the single visible child gets the full 44px cell; the
+	 * children must not hexpand, otherwise GtkBox propagates that expansion to
+	 * the tile and pushes the text column to the far right. */
+	gtk_box_set_homogeneous(GTK_BOX(icon_tile), TRUE);
+	gtk_widget_add_css_class(icon_tile, "ref-notify-icon-tile");
+	gtk_widget_set_size_request(icon_tile, 44, 44);
+	gtk_widget_set_halign(icon_tile, GTK_ALIGN_START);
+	gtk_widget_set_valign(icon_tile, GTK_ALIGN_CENTER);
+	app->notify_icon = gtk_image_new();
+	gtk_image_set_pixel_size(GTK_IMAGE(app->notify_icon), 30);
+	/* Explicitly non-expanding: expand flags on children propagate up and
+	 * would let GtkBox stretch the 44px tile cell across the whole row. */
+	gtk_widget_set_hexpand(app->notify_icon, FALSE);
+	gtk_widget_set_vexpand(app->notify_icon, FALSE);
+	gtk_widget_set_halign(app->notify_icon, GTK_ALIGN_CENTER);
+	gtk_widget_set_valign(app->notify_icon, GTK_ALIGN_CENTER);
+	GtkWidget *icon_fallback = gtk_drawing_area_new();
+	gtk_widget_set_hexpand(icon_fallback, FALSE);
+	gtk_widget_set_vexpand(icon_fallback, FALSE);
+	gtk_widget_set_halign(icon_fallback, GTK_ALIGN_FILL);
+	gtk_widget_set_valign(icon_fallback, GTK_ALIGN_FILL);
+	gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(icon_fallback),
+		ref_notif_fallback_draw, app, NULL);
+	gtk_widget_set_visible(icon_fallback, FALSE);
+	g_object_set_data(G_OBJECT(app->notify_icon), "ref-fallback", icon_fallback);
+	gtk_box_append(GTK_BOX(icon_tile), app->notify_icon);
+	gtk_box_append(GTK_BOX(icon_tile), icon_fallback);
+
+	GtkWidget *col = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
+	gtk_widget_set_hexpand(col, TRUE);
+
+	GtkWidget *top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+	gtk_widget_set_hexpand(top, TRUE);
+	app->notify_app_lbl = gtk_label_new("");
+	gtk_widget_add_css_class(app->notify_app_lbl, "ref-notify-app");
+	gtk_label_set_xalign(GTK_LABEL(app->notify_app_lbl), 0.0f);
+	gtk_label_set_ellipsize(GTK_LABEL(app->notify_app_lbl), PANGO_ELLIPSIZE_END);
+	gtk_label_set_max_width_chars(GTK_LABEL(app->notify_app_lbl), 40);
+	gtk_widget_set_hexpand(app->notify_app_lbl, TRUE);
+	gtk_widget_set_valign(app->notify_app_lbl, GTK_ALIGN_CENTER);
+	app->notify_time_lbl = gtk_label_new("");
+	gtk_widget_add_css_class(app->notify_time_lbl, "ref-notify-time");
+	gtk_widget_set_valign(app->notify_time_lbl, GTK_ALIGN_CENTER);
+	gtk_widget_set_halign(app->notify_time_lbl, GTK_ALIGN_END);
+	GtkWidget *close_b = gtk_button_new_with_label("󰅖");
+	gtk_widget_add_css_class(close_b, "ref-notify-close");
+	gtk_widget_set_focus_on_click(close_b, FALSE);
+	gtk_widget_set_valign(close_b, GTK_ALIGN_CENTER);
+	gtk_widget_set_tooltip_text(close_b, TR("关闭通知", "Dismiss notification"));
+	g_signal_connect(close_b, "clicked", G_CALLBACK(on_notif_close_clicked), app);
+	gtk_box_append(GTK_BOX(top), app->notify_app_lbl);
+	gtk_box_append(GTK_BOX(top), app->notify_time_lbl);
+	gtk_box_append(GTK_BOX(top), close_b);
+
+	app->notify_sum_lbl = gtk_label_new("");
+	gtk_widget_add_css_class(app->notify_sum_lbl, "ref-notify-title");
+	gtk_label_set_xalign(GTK_LABEL(app->notify_sum_lbl), 0.0f);
+	gtk_label_set_ellipsize(GTK_LABEL(app->notify_sum_lbl), PANGO_ELLIPSIZE_END);
+	gtk_label_set_single_line_mode(GTK_LABEL(app->notify_sum_lbl), TRUE);
+	gtk_label_set_max_width_chars(GTK_LABEL(app->notify_sum_lbl), 44);
+	gtk_widget_set_hexpand(app->notify_sum_lbl, TRUE);
+
+	app->notify_body_lbl = gtk_label_new("");
+	gtk_widget_add_css_class(app->notify_body_lbl, "ref-notify-body");
+	gtk_label_set_xalign(GTK_LABEL(app->notify_body_lbl), 0.0f);
+	gtk_label_set_wrap(GTK_LABEL(app->notify_body_lbl), TRUE);
+	gtk_label_set_wrap_mode(GTK_LABEL(app->notify_body_lbl), PANGO_WRAP_WORD_CHAR);
+	gtk_label_set_lines(GTK_LABEL(app->notify_body_lbl), 2);
+	gtk_label_set_ellipsize(GTK_LABEL(app->notify_body_lbl), PANGO_ELLIPSIZE_END);
+	gtk_label_set_max_width_chars(GTK_LABEL(app->notify_body_lbl), 54);
+	gtk_widget_set_hexpand(app->notify_body_lbl, TRUE);
+
+	gtk_box_append(GTK_BOX(col), top);
+	gtk_box_append(GTK_BOX(col), app->notify_sum_lbl);
+	gtk_box_append(GTK_BOX(col), app->notify_body_lbl);
+	gtk_box_append(GTK_BOX(main_row), icon_tile);
+	gtk_box_append(GTK_BOX(main_row), col);
+	gtk_box_append(GTK_BOX(page), main_row);
+
+	/* Low-key action chips (bottom-right); hidden when there are none. */
+	app->notify_actions_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+	gtk_widget_add_css_class(app->notify_actions_box, "ref-notify-actions");
+	gtk_widget_set_halign(app->notify_actions_box, GTK_ALIGN_END);
+
+	/* Inline reply row: rounded entry + light send button. */
+	app->notify_reply_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+	gtk_widget_add_css_class(app->notify_reply_box, "ref-notify-reply");
+	app->notify_reply_entry = gtk_entry_new();
+	gtk_widget_set_hexpand(app->notify_reply_entry, TRUE);
+	gtk_widget_add_css_class(app->notify_reply_entry, "ref-notify-entry");
+	app->notify_reply_send = gtk_button_new_with_label(TR("发送", "Send"));
+	gtk_widget_add_css_class(app->notify_reply_send, "ref-notify-send");
+	gtk_widget_set_focus_on_click(app->notify_reply_send, FALSE);
+	gtk_widget_set_valign(app->notify_reply_send, GTK_ALIGN_CENTER);
+	g_signal_connect(app->notify_reply_entry, "activate",
+		G_CALLBACK(on_notif_reply_send), app);
+	g_signal_connect(app->notify_reply_send, "clicked",
+		G_CALLBACK(on_notif_reply_send), app);
+	island_entry_watch_focus(app, app->notify_reply_entry);
+	gtk_box_append(GTK_BOX(app->notify_reply_box), app->notify_reply_entry);
+	gtk_box_append(GTK_BOX(app->notify_reply_box), app->notify_reply_send);
+	gtk_widget_set_visible(app->notify_reply_box, FALSE);
+	gtk_widget_set_visible(app->notify_actions_box, FALSE);
+
+	gtk_box_append(GTK_BOX(page), app->notify_actions_box);
+	gtk_box_append(GTK_BOX(page), app->notify_reply_box);
+	/* Spacer keeps the progress line pinned to the card's bottom edge when
+	 * there are no actions / no inline reply. */
+	GtkWidget *spacer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_widget_set_vexpand(spacer, TRUE);
+	gtk_box_append(GTK_BOX(page), spacer);
+
+	GtkWidget *progress = gtk_drawing_area_new();
+	gtk_widget_add_css_class(progress, "ref-notify-progress");
+	gtk_widget_set_size_request(progress, -1, 2);
+	gtk_widget_set_valign(progress, GTK_ALIGN_END);
+	gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(progress),
+		ref_notif_progress_draw, app, NULL);
+	g_object_set_data(G_OBJECT(page), "ref-notify-progress", progress);
+	gtk_box_append(GTK_BOX(page), progress);
+
+	app->notify_page = page;
+	return page;
+}
+
 static GtkWidget *build_power_page(struct bar_app *app) {
 	GtkWidget *page = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
 	gtk_widget_add_css_class(page, "di-page");
 	gtk_widget_set_hexpand(page, TRUE);
 	gtk_box_set_homogeneous(GTK_BOX(page), TRUE);
 
-	const char *icons[5] = {"🔒", "↪", "⏸", "↻", "⏻"};
+	const char *icons[5] = {"󰌾", "󰍃", "󰤄", "󰜉", "󰐥"};
 	const char *labels[5] = {
 		TR("锁定", "Lock"),
 		TR("注销", "Logout"),
@@ -7926,10 +11127,6 @@ static GtkWidget *build_power_page(struct bar_app *app) {
 	return page;
 }
 
-static void __attribute__((unused)) on_home_apps_clicked(GtkButton *btn, gpointer user_data) {
-	(void)btn;
-	show_island(user_data, ISLAND_LAUNCHER, NULL);
-}
 
 static void save_bar_settings(const struct bar_app *app) {
 	if (!app) return;
@@ -7947,12 +11144,9 @@ static void save_bar_settings(const struct bar_app *app) {
 	fprintf(fp, "bar_glass_alpha=%.2f\n", app->bar_glass_alpha);
 	fprintf(fp, "bar_glass_blur=%.2f\n", app->bar_glass_blur);
 	fprintf(fp, "is_light_theme=%d\n", app->is_light_theme ? 1 : 0);
-	fprintf(fp, "dock_enabled=%d\n", app->dock_enabled ? 1 : 0);
-	fprintf(fp, "dock_style=%d\n", app->dock_style);
-	fprintf(fp, "dock_glass_radius=%d\n", app->dock_glass_radius);
-	fprintf(fp, "dock_glass_alpha=%.2f\n", app->dock_glass_alpha);
-	fprintf(fp, "dock_glass_blur=%.2f\n", app->dock_glass_blur);
-	fprintf(fp, "bar_style=%d\n", app->bar_style);
+	fprintf(fp, "island_hover_open=%d\n", app->island_hover_open ? 1 : 0);
+	fprintf(fp, "island_compact_controls=%d\n", app->island_compact_controls ? 1 : 0);
+	fprintf(fp, "media_lyrics_enabled=%d\n", app->media_lyrics_enabled ? 1 : 0);
 	fprintf(fp, "widgets_snap=%d\n", app->widgets_snap ? 1 : 0);
 	fprintf(fp, "widgets_grid=%d\n", app->widgets_grid);
 	fclose(fp);
@@ -7960,15 +11154,17 @@ static void save_bar_settings(const struct bar_app *app) {
 
 static void load_bar_settings(struct bar_app *app) {
 	if (!app) return;
-	app->bar_glass = false;
-	app->bar_glass_radius = 12;
-	app->bar_glass_alpha = 0.56;
+	app->bar_glass = true;
+	app->bar_glass_radius = 20;
+	app->bar_glass_alpha = 0.90;
 	app->bar_glass_blur = 1.00;
-	app->dock_style = 0;
-	app->dock_glass_radius = 20;
-	app->dock_glass_alpha = 0.26;
-	app->dock_glass_blur = 0.92;
-	app->bar_style = 0;
+	app->bar_style = 1;
+	/* Reference defaults to hoverToOpen, but hover-expanding the top bar the
+	 * moment the pointer crosses it feels like a glitch in a desktop bar.
+	 * Default to click-to-open (hover remains available in Settings). */
+	app->island_hover_open = false;
+	app->island_compact_controls = false;
+	app->media_lyrics_enabled = true;
 	app->widgets_snap = true;
 	app->widgets_grid = 16;
 	const char *cfg_dir = g_get_user_config_dir();
@@ -7980,29 +11176,14 @@ static void load_bar_settings(struct bar_app *app) {
 	char line[128];
 	while (fgets(line, sizeof(line), fp)) {
 		int iv = 0;
-		double dv = 0.0;
-		if (sscanf(line, "bar_glass=%d", &iv) == 1) {
-			app->bar_glass = (iv != 0);
-		} else if (sscanf(line, "bar_glass_radius=%d", &iv) == 1) {
-			if (iv >= 0 && iv <= 24) app->bar_glass_radius = iv;
-		} else if (sscanf(line, "bar_glass_alpha=%lf", &dv) == 1) {
-			app->bar_glass_alpha = clamp_d(dv, 0.10, 0.92);
-		} else if (sscanf(line, "bar_glass_blur=%lf", &dv) == 1) {
-			app->bar_glass_blur = clamp_d(dv, 0.0, 1.0);
-		} else if (sscanf(line, "is_light_theme=%d", &iv) == 1) {
+		if (sscanf(line, "is_light_theme=%d", &iv) == 1) {
 			app->is_light_theme = (iv != 0);
-		} else if (sscanf(line, "dock_enabled=%d", &iv) == 1) {
-			app->dock_enabled = (iv != 0);
-		} else if (sscanf(line, "dock_style=%d", &iv) == 1) {
-			if (iv >= 0 && iv <= 1) app->dock_style = iv;
-		} else if (sscanf(line, "dock_glass_radius=%d", &iv) == 1) {
-			if (iv >= 0 && iv <= 29) app->dock_glass_radius = iv;
-		} else if (sscanf(line, "dock_glass_alpha=%lf", &dv) == 1) {
-			app->dock_glass_alpha = clamp_d(dv, 0.06, 0.88);
-		} else if (sscanf(line, "dock_glass_blur=%lf", &dv) == 1) {
-			app->dock_glass_blur = clamp_d(dv, 0.0, 1.0);
-		} else if (sscanf(line, "bar_style=%d", &iv) == 1) {
-			if (iv >= 0 && iv <= 2) app->bar_style = iv;
+		} else if (sscanf(line, "island_hover_open=%d", &iv) == 1) {
+			app->island_hover_open = (iv != 0);
+		} else if (sscanf(line, "island_compact_controls=%d", &iv) == 1) {
+			app->island_compact_controls = (iv != 0);
+		} else if (sscanf(line, "media_lyrics_enabled=%d", &iv) == 1) {
+			app->media_lyrics_enabled = (iv != 0);
 		} else if (sscanf(line, "widgets_snap=%d", &iv) == 1) {
 			app->widgets_snap = (iv != 0);
 		} else if (sscanf(line, "widgets_grid=%d", &iv) == 1) {
@@ -8012,62 +11193,64 @@ static void load_bar_settings(struct bar_app *app) {
 	fclose(fp);
 }
 
-static void __attribute__((unused)) on_home_theme_clicked(GtkButton *btn, gpointer user_data) {
-	(void)btn;
+static gboolean on_island_hover_open_toggled(GtkSwitch *sw, gboolean state, gpointer user_data) {
+	(void)sw;
 	struct bar_app *app = user_data;
-	app->is_light_theme = !app->is_light_theme;
-	start_theme_transition(app, false);
+	app->island_hover_open = state;
+	if (!state) {
+		app->island_opened_by_hover = false;
+		if (app->island_leave_timeout) {
+			g_source_remove(app->island_leave_timeout);
+			app->island_leave_timeout = 0;
+		}
+	}
 	save_bar_settings(app);
+	if (app->notch_pill_area) gtk_widget_queue_draw(app->notch_pill_area);
+	return FALSE;
 }
 
-static void __attribute__((unused)) on_home_lock_clicked(GtkButton *btn, gpointer user_data) {
-	(void)btn;
+static gboolean on_island_compact_toggled(GtkSwitch *sw, gboolean state, gpointer user_data) {
 	struct bar_app *app = user_data;
-	hide_island(app);
-	ipc_send(app, "LOCK_SCREEN\n");
+	app->island_compact_controls = state;
+	GtkWidget *pair = (GTK_WIDGET(sw) == app->home_compact_sw_a)
+		? app->home_compact_sw_b : app->home_compact_sw_a;
+	if (pair && gtk_switch_get_active(GTK_SWITCH(pair)) != state) {
+		g_signal_handlers_block_by_func(pair,
+			G_CALLBACK(on_island_compact_toggled), app);
+		gtk_switch_set_active(GTK_SWITCH(pair), state);
+		g_signal_handlers_unblock_by_func(pair,
+			G_CALLBACK(on_island_compact_toggled), app);
+	}
+	save_bar_settings(app);
+	if (app->notch_pill_area) gtk_widget_queue_draw(app->notch_pill_area);
+	return FALSE;
 }
 
-static void __attribute__((unused)) on_home_chart_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer user_data) {
-	(void)area;
+static gboolean on_media_lyrics_toggled(GtkSwitch *sw, gboolean state, gpointer user_data) {
+	(void)sw;
 	struct bar_app *app = user_data;
-	const struct m3_palette *m = &app->m3;
-	cairo_rounded_rect(cr, 0, 0, (double)w, (double)h, 14.0);
-	cairo_set_source_rgb(cr, m->surface_container[0], m->surface_container[1], m->surface_container[2]);
-	cairo_fill(cr);
-
-	int n = app->hist_count;
-	if (n < 2) return;
-	const double pad = 12.0;
-	double cw = (double)w - 2.0 * pad;
-	double ch = (double)h - 2.0 * pad;
-
-	cairo_new_sub_path(cr);
-	for (int i = 0; i < n; i++) {
-		double px = pad + ((double)i / 35.0) * cw;
-		double py = pad + ch * (1.0 - clamp_d(app->ram_hist[i] / 100.0, 0.0, 1.0));
-		if (i == 0) cairo_move_to(cr, px, py);
-		else cairo_line_to(cr, px, py);
+	app->media_lyrics_enabled = state;
+	if (!state) {
+		app->show_lyrics = false;
+		app->lyric_key[0] = '\0';
+		lyrics_clear(app);
+		app->lyric_loading = false;
+		lyrics_sync_button(app);
+		if (app->hub_media_area) gtk_widget_queue_draw(app->hub_media_area);
+	} else {
+		lyrics_request(app);
 	}
-	cairo_set_source_rgba(cr, m->tertiary[0], m->tertiary[1], m->tertiary[2], 0.85);
-	cairo_set_line_width(cr, 2.0);
-	cairo_stroke(cr);
-
-	cairo_new_sub_path(cr);
-	for (int i = 0; i < n; i++) {
-		double px = pad + ((double)i / 35.0) * cw;
-		double py = pad + ch * (1.0 - clamp_d(app->cpu_hist[i] / 100.0, 0.0, 1.0));
-		if (i == 0) cairo_move_to(cr, px, py);
-		else cairo_line_to(cr, px, py);
-	}
-	cairo_set_source_rgba(cr, m->primary[0], m->primary[1], m->primary[2], 0.95);
-	cairo_set_line_width(cr, 2.4);
-	cairo_stroke(cr);
+	save_bar_settings(app);
+	return FALSE;
 }
+
+
+
 
 static void sync_bar_glass_blur(struct bar_app *app) {
 	if (!app) return;
 	/* Bar frosted glass applies ONLY to the default bar style (bar_style == 0) */
-	if (app->bar_glass && app->bar_style == 0) {
+	if (false) {
 		int ow = (app->out_w > 20) ? app->out_w : 1280;
 		int r = (app->bar_glass_radius >= 0 && app->bar_glass_radius <= 24)
 			? app->bar_glass_radius : 12;
@@ -8093,140 +11276,89 @@ static void sync_bar_glass_blur(struct bar_app *app) {
 	}
 }
 
-static gboolean on_bar_glass_toggled(GtkSwitch *sw, gboolean state, gpointer user_data) {
-	(void)sw;
-	struct bar_app *app = user_data;
-	app->bar_glass = (state == TRUE);
-	apply_m3_theme_css_pal(app, &app->m3);
-	queue_theme_redraws(app);
-	sync_bar_glass_blur(app);
-	save_bar_settings(app);
-	sync_bar_glass_controls_sensitive(app);
-	return FALSE;
-}
 
-static void on_bar_glass_radius_changed(GtkRange *range, gpointer user_data) {
-	struct bar_app *app = user_data;
-	app->bar_glass_radius = (int)lround(gtk_range_get_value(range));
-	if (app->bar_glass_r_lbl) {
-		char buf[16];
-		snprintf(buf, sizeof(buf), "%dpx", app->bar_glass_radius);
-		gtk_label_set_text(GTK_LABEL(app->bar_glass_r_lbl), buf);
-	}
-	apply_m3_theme_css_pal(app, &app->m3);
-	if (app->bar_glass) sync_bar_glass_blur(app);
-	save_bar_settings(app);
-}
-
-static void on_bar_glass_blur_changed(GtkRange *range, gpointer user_data) {
-	struct bar_app *app = user_data;
-	app->bar_glass_blur = gtk_range_get_value(range);
-	if (app->bar_glass_b_lbl) {
-		char buf[16];
-		snprintf(buf, sizeof(buf), "%.0f%%", app->bar_glass_blur * 100.0);
-		gtk_label_set_text(GTK_LABEL(app->bar_glass_b_lbl), buf);
-	}
-	if (app->bar_glass) sync_bar_glass_blur(app);
-	save_bar_settings(app);
-}
-
-static void on_settings_moon_clicked(GtkButton *btn, gpointer user_data) {
-	struct bar_app *app = user_data;
-	GtkWidget *par = gtk_widget_get_parent(GTK_WIDGET(btn));
-	if (par) {
-		for (GtkWidget *c = gtk_widget_get_first_child(par); c;
-				c = gtk_widget_get_next_sibling(c)) {
-			if (c == GTK_WIDGET(btn)) gtk_widget_add_css_class(c, "di-chip-active");
-			else gtk_widget_remove_css_class(c, "di-chip-active");
-		}
-	}
-	if (app->is_light_theme) {
-		app->is_light_theme = false;
-		start_theme_transition(app, false);
-		save_bar_settings(app);
-	}
-}
-
-static void on_settings_sun_clicked(GtkButton *btn, gpointer user_data) {
-	struct bar_app *app = user_data;
-	GtkWidget *par = gtk_widget_get_parent(GTK_WIDGET(btn));
-	if (par) {
-		for (GtkWidget *c = gtk_widget_get_first_child(par); c;
-				c = gtk_widget_get_next_sibling(c)) {
-			if (c == GTK_WIDGET(btn)) gtk_widget_add_css_class(c, "di-chip-active");
-			else gtk_widget_remove_css_class(c, "di-chip-active");
-		}
-	}
-	if (!app->is_light_theme) {
-		app->is_light_theme = true;
-		start_theme_transition(app, false);
-		save_bar_settings(app);
-	}
-}
-
-static void on_bar_glass_alpha_changed(GtkRange *range, gpointer user_data) {
-	struct bar_app *app = user_data;
-	app->bar_glass_alpha = gtk_range_get_value(range);
-	if (app->bar_glass_a_lbl) {
-		char buf[16];
-		snprintf(buf, sizeof(buf), "%.0f%%", app->bar_glass_alpha * 100.0);
-		gtk_label_set_text(GTK_LABEL(app->bar_glass_a_lbl), buf);
-	}
-	apply_m3_theme_css_pal(app, &app->m3);
-	save_bar_settings(app);
-}
 
 static void about_refresh_labels(struct bar_app *app, GtkWidget *about_card);
 
-static void on_settings_nav_clicked(GtkButton *btn, gpointer user_data) {
-	(void)user_data;
+
+static void stg_section_meta(const char *key, const char **title, const char **sub) {
+	if (key && strcmp(key, "media") == 0) {
+		*title = TR("媒体", "Player");
+		*sub = TR("播放器面板、收起形态与同步歌词", "Player panel, compact controls and synced lyrics");
+	} else if (key && strcmp(key, "panels") == 0) {
+		*title = TR("面板", "Panels");
+		*sub = TR("网络、壁纸与快捷面板入口", "Network, wallpaper and quick panels");
+	} else if (key && strcmp(key, "display") == 0) {
+		*title = TR("显示", "Display");
+		*sub = TR("分辨率与刷新率", "Resolution and refresh rate");
+	} else if (key && strcmp(key, "about") == 0) {
+		*title = TR("关于本机", "About");
+		*sub = TR("系统与硬件信息", "System and hardware information");
+	} else {
+		*title = TR("外观", "Appearance");
+		*sub = TR("主题、展开方式与界面材质", "Theme, opening behaviour and surface");
+	}
+}
+
+static void on_stg_nav_clicked(GtkButton *btn, gpointer user_data) {
+	struct bar_app *app = user_data;
 	GtkStack *stk = GTK_STACK(g_object_get_data(G_OBJECT(btn), "settings-stack"));
 	const char *page_name = g_object_get_data(G_OBJECT(btn), "settings-page");
 	GtkWidget *nav = GTK_WIDGET(g_object_get_data(G_OBJECT(btn), "settings-nav"));
 	if (stk && page_name) {
 		gtk_stack_set_visible_child_name(stk, page_name);
-		if (strcmp(page_name, "about") == 0) {
-			GtkWidget *ab_card = g_object_get_data(G_OBJECT(stk), "about-card");
-			if (ab_card) about_refresh_labels(user_data, ab_card);
+		const char *title = NULL, *sub = NULL;
+		stg_section_meta(page_name, &title, &sub);
+		if (app && app->home_title_lbl && title) {
+			gtk_label_set_text(GTK_LABEL(app->home_title_lbl), title);
+		}
+		if (app && app->home_sub_lbl && sub) {
+			gtk_label_set_text(GTK_LABEL(app->home_sub_lbl), sub);
+		}
+		if (app && strcmp(page_name, "about") == 0) {
+			if (app->home_about_card) about_refresh_labels(app, app->home_about_card);
+			about_v100_trigger_sweep(app);
+		}
+		if (app && strcmp(page_name, "display") == 0) {
+			sync_display_controls(app);
 		}
 	}
 	if (nav) {
 		for (GtkWidget *c = gtk_widget_get_first_child(nav); c;
 				c = gtk_widget_get_next_sibling(c)) {
-			if (GTK_IS_BUTTON(c)) {
-				if (c == GTK_WIDGET(btn)) gtk_widget_add_css_class(c, "di-chip-active");
-				else gtk_widget_remove_css_class(c, "di-chip-active");
-			}
+			if (!GTK_IS_BUTTON(c)) continue;
+			if (c == GTK_WIDGET(btn)) gtk_widget_add_css_class(c, "stg-nav-active");
+			else gtk_widget_remove_css_class(c, "stg-nav-active");
 		}
 	}
 }
 
-static void __attribute__((unused)) on_open_wallpaper_from_settings(GtkButton *btn, gpointer user_data) {
+static void on_stg_theme_clicked(GtkButton *btn, gpointer user_data) {
 	struct bar_app *app = user_data;
-	toggle_island(app, ISLAND_WALLPAPER, GTK_WIDGET(btn));
+	if (!app) return;
+	int idx = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "seg-index"));
+	bool want_light = (idx == 1);
+	stg_seg_set_active(btn);
+	if (app->is_light_theme != want_light) {
+		app->is_light_theme = want_light;
+		start_theme_transition(app, false);
+		save_bar_settings(app);
+	}
 }
 
-static GtkWidget *make_setting_row(const char *title, const char *desc, GtkWidget *ctrl) {
-	GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
-	gtk_widget_set_margin_top(row, 4);
-	gtk_widget_set_margin_bottom(row, 4);
-	GtkWidget *lcol = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
-	gtk_widget_set_hexpand(lcol, TRUE);
-	GtkWidget *tl = gtk_label_new(title);
-	gtk_widget_set_halign(tl, GTK_ALIGN_START);
-	gtk_widget_add_css_class(tl, "di-title");
-	gtk_box_append(GTK_BOX(lcol), tl);
-	if (desc && desc[0]) {
-		GtkWidget *dl = gtk_label_new(desc);
-		gtk_widget_set_halign(dl, GTK_ALIGN_START);
-		gtk_widget_add_css_class(dl, "di-subtitle");
-		gtk_box_append(GTK_BOX(lcol), dl);
-	}
-	gtk_widget_set_valign(ctrl, GTK_ALIGN_CENTER);
-	gtk_box_append(GTK_BOX(row), lcol);
-	gtk_box_append(GTK_BOX(row), ctrl);
-	return row;
+static void on_stg_open_wifi_clicked(GtkButton *btn, gpointer data) {
+	(void)btn;
+	struct bar_app *app = data;
+	if (app) show_island(app, ISLAND_NETWORK, app->notch_btn);
 }
+
+static void on_stg_open_bt_clicked(GtkButton *btn, gpointer data) {
+	(void)btn;
+	struct bar_app *app = data;
+	if (app) show_island(app, ISLAND_BLUETOOTH, app->notch_btn);
+}
+
+
 
 static GtkWidget *build_windows_page(struct bar_app *app) {
 	GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
@@ -8255,7 +11387,7 @@ static GtkWidget *build_windows_page(struct bar_app *app) {
 
 	app->win_hub_stack = gtk_stack_new();
 	gtk_stack_set_transition_type(GTK_STACK(app->win_hub_stack), GTK_STACK_TRANSITION_TYPE_CROSSFADE);
-	gtk_stack_set_transition_duration(GTK_STACK(app->win_hub_stack), 95);
+	gtk_stack_set_transition_duration(GTK_STACK(app->win_hub_stack), 220);
 	gtk_widget_set_hexpand(app->win_hub_stack, TRUE);
 	gtk_widget_set_vexpand(app->win_hub_stack, TRUE);
 
@@ -8319,1309 +11451,6 @@ static GtkWidget *build_windows_page(struct bar_app *app) {
 	gtk_box_append(GTK_BOX(page), hdr);
 	gtk_box_append(GTK_BOX(page), app->win_hub_stack);
 	return page;
-}
-
-/* ============================================================================
- * Google-style Bottom Dock & App Drawer (drag-to-pin, hover magnification)
- * ============================================================================ */
-
-static void rebuild_dock_icons(struct bar_app *app);
-static void update_dock_layout_and_input(struct bar_app *app);
-static void set_dock_drawer_open(struct bar_app *app, bool open);
-static void populate_dock_drawer(struct bar_app *app);
-
-static void save_dock_pins(const struct bar_app *app) {
-	if (!app || !app->dock_pins) return;
-	const char *cfg_dir = g_get_user_config_dir();
-	if (!cfg_dir) return;
-	char dir_path[512];
-	snprintf(dir_path, sizeof(dir_path), "%s/kasumi", cfg_dir);
-	g_mkdir_with_parents(dir_path, 0755);
-	char path[560];
-	snprintf(path, sizeof(path), "%s/dock_pins.conf", dir_path);
-	FILE *fp = fopen(path, "w");
-	if (!fp) return;
-	for (guint i = 0; i < app->dock_pins->len; i++) {
-		const char *id = g_ptr_array_index(app->dock_pins, i);
-		if (id && id[0]) fprintf(fp, "%s\n", id);
-	}
-	fclose(fp);
-}
-
-static bool dock_is_pinned(const struct bar_app *app, const char *id) {
-	if (!app || !app->dock_pins || !id || !id[0]) return false;
-	for (guint i = 0; i < app->dock_pins->len; i++) {
-		const char *p = g_ptr_array_index(app->dock_pins, i);
-		if (p && strcmp(p, id) == 0) return true;
-	}
-	return false;
-}
-
-static void dock_update_pin_cnt_label(struct bar_app *app) {
-	if (!app || !app->dock_pin_cnt_lbl) return;
-	char buf[32];
-	guint n = app->dock_pins ? app->dock_pins->len : 0;
-	snprintf(buf, sizeof(buf), "%u", n);
-	gtk_label_set_text(GTK_LABEL(app->dock_pin_cnt_lbl), buf);
-}
-
-static void dock_seed_default_pins(struct bar_app *app) {
-	if (!app->dock_pins) {
-		app->dock_pins = g_ptr_array_new_with_free_func(g_free);
-	}
-	g_ptr_array_set_size(app->dock_pins, 0);
-	g_ptr_array_add(app->dock_pins, g_strdup("__tiny_files__"));
-
-	const char *terms[] = {"kitty.desktop", "alacritty.desktop", "foot.desktop", "org.gnome.Terminal.desktop", NULL};
-	const char *browsers[] = {"firefox.desktop", "google-chrome.desktop", "chromium.desktop", "zen-browser.desktop", NULL};
-	GList *all = g_app_info_get_all();
-	for (int k = 0; terms[k]; k++) {
-		bool found = false;
-		for (GList *l = all; l; l = l->next) {
-			const char *did = g_app_info_get_id(G_APP_INFO(l->data));
-			if (did && g_ascii_strcasecmp(did, terms[k]) == 0) {
-				g_ptr_array_add(app->dock_pins, g_strdup(did));
-				found = true;
-				break;
-			}
-		}
-		if (found) break;
-	}
-	for (int k = 0; browsers[k]; k++) {
-		bool found = false;
-		for (GList *l = all; l; l = l->next) {
-			const char *did = g_app_info_get_id(G_APP_INFO(l->data));
-			if (did && g_ascii_strcasecmp(did, browsers[k]) == 0) {
-				g_ptr_array_add(app->dock_pins, g_strdup(did));
-				found = true;
-				break;
-			}
-		}
-		if (found) break;
-	}
-	g_list_free_full(all, g_object_unref);
-}
-
-static void load_dock_pins(struct bar_app *app) {
-	if (!app->dock_pins) {
-		app->dock_pins = g_ptr_array_new_with_free_func(g_free);
-	} else {
-		g_ptr_array_set_size(app->dock_pins, 0);
-	}
-	const char *cfg_dir = g_get_user_config_dir();
-	if (!cfg_dir) {
-		dock_seed_default_pins(app);
-		return;
-	}
-	char path[560];
-	snprintf(path, sizeof(path), "%s/kasumi/dock_pins.conf", cfg_dir);
-	FILE *fp = fopen(path, "r");
-	if (!fp) {
-		dock_seed_default_pins(app);
-		return;
-	}
-	char line[256];
-	while (fgets(line, sizeof(line), fp)) {
-		g_strstrip(line);
-		if (line[0] && !dock_is_pinned(app, line)) {
-			g_ptr_array_add(app->dock_pins, g_strdup(line));
-		}
-	}
-	fclose(fp);
-}
-
-static void dock_insert_pin_at(struct bar_app *app, const char *id, int idx) {
-	if (!app || !id || !id[0]) return;
-	if (!app->dock_pins) app->dock_pins = g_ptr_array_new_with_free_func(g_free);
-
-	int max_n = (int)app->dock_pins->len;
-	if (idx < 0) idx = max_n;
-	if (idx > max_n) idx = max_n;
-
-	int existing = -1;
-	for (guint i = 0; i < app->dock_pins->len; i++) {
-		const char *p = g_ptr_array_index(app->dock_pins, i);
-		if (p && strcmp(p, id) == 0) {
-			existing = (int)i;
-			break;
-		}
-	}
-
-	if (existing >= 0) {
-		if (existing == idx || existing + 1 == idx) return;
-		char *copy = g_strdup(id);
-		g_ptr_array_remove_index(app->dock_pins, (guint)existing);
-		if (existing < idx) idx--;
-		if (idx < 0) idx = 0;
-		if (idx > (int)app->dock_pins->len) idx = (int)app->dock_pins->len;
-		g_ptr_array_insert(app->dock_pins, (guint)idx, copy);
-	} else {
-		g_ptr_array_insert(app->dock_pins, (guint)idx, g_strdup(id));
-	}
-	save_dock_pins(app);
-	dock_update_pin_cnt_label(app);
-	rebuild_dock_icons(app);
-	update_dock_layout_and_input(app);
-}
-
-static void __attribute__((unused)) dock_add_pin(struct bar_app *app, const char *id) {
-	dock_insert_pin_at(app, id, -1);
-}
-
-static void dock_remove_pin(struct bar_app *app, const char *id) {
-	if (!app || !app->dock_pins || !id || !id[0]) return;
-	for (guint i = 0; i < app->dock_pins->len; i++) {
-		const char *p = g_ptr_array_index(app->dock_pins, i);
-		if (p && strcmp(p, id) == 0) {
-			g_ptr_array_remove_index(app->dock_pins, i);
-			save_dock_pins(app);
-			dock_update_pin_cnt_label(app);
-			rebuild_dock_icons(app);
-			update_dock_layout_and_input(app);
-			break;
-		}
-	}
-}
-
-static GAppInfo *dock_find_app_info_by_id(const char *id) {
-	if (!id || !id[0] || strcmp(id, "__tiny_files__") == 0) return NULL;
-	GList *all = g_app_info_get_all();
-	GAppInfo *res = NULL;
-	for (GList *l = all; l; l = l->next) {
-		GAppInfo *info = G_APP_INFO(l->data);
-		const char *did = g_app_info_get_id(info);
-		if (did && strcmp(did, id) == 0) {
-			res = g_object_ref(info);
-			break;
-		}
-	}
-	g_list_free_full(all, g_object_unref);
-	return res;
-}
-
-static char *dock_match_id_for_win(const struct win_entry *w) {
-	if (!w) return NULL;
-	char *aid_l = w->app_id ? g_ascii_strdown(w->app_id, -1) : g_strdup("");
-	char *ttl_l = w->title ? g_ascii_strdown(w->title, -1) : g_strdup("");
-	if (strstr(aid_l, "kasumi-files") || strstr(aid_l, "tinyniri.files") ||
-			strstr(aid_l, "tiny_files") || strstr(ttl_l, "tiny files")) {
-		g_free(aid_l);
-		g_free(ttl_l);
-		return g_strdup("__tiny_files__");
-	}
-	char *matched = NULL;
-	GList *all = g_app_info_get_all();
-	for (GList *l = all; l && !matched; l = l->next) {
-		GAppInfo *info = G_APP_INFO(l->data);
-		const char *did = g_app_info_get_id(info);
-		if (!did) continue;
-		const char *exec = g_app_info_get_executable(info);
-		const char *wm = G_IS_DESKTOP_APP_INFO(info)
-			? g_desktop_app_info_get_startup_wm_class(G_DESKTOP_APP_INFO(info)) : NULL;
-		const char *dn = g_app_info_get_display_name(info);
-		char *did_l = g_ascii_strdown(did, -1);
-		if (g_str_has_suffix(did_l, ".desktop")) did_l[strlen(did_l) - 8] = '\0';
-		char *exec_b = exec ? g_path_get_basename(exec) : NULL;
-		char *exec_l = exec_b ? g_ascii_strdown(exec_b, -1) : NULL;
-		char *wm_l = wm ? g_ascii_strdown(wm, -1) : NULL;
-		char *dn_l = dn ? g_ascii_strdown(dn, -1) : NULL;
-		bool hit = false;
-		if (aid_l[0]) {
-			if (strcmp(did_l, aid_l) == 0 ||
-					(wm_l && strcmp(wm_l, aid_l) == 0) ||
-					(exec_l && strcmp(exec_l, aid_l) == 0) ||
-					(dn_l && strcmp(dn_l, aid_l) == 0)) {
-				hit = true;
-			}
-		}
-		if (!hit && ttl_l[0] && dn_l && dn_l[0] && strlen(dn_l) >= 3 && strstr(ttl_l, dn_l)) {
-			hit = true;
-		}
-		if (hit) matched = g_strdup(did);
-		g_free(did_l);
-		g_free(exec_b);
-		g_free(exec_l);
-		g_free(wm_l);
-		g_free(dn_l);
-	}
-	g_list_free_full(all, g_object_unref);
-	g_free(aid_l);
-	g_free(ttl_l);
-	return matched;
-}
-
-static GtkWidget *dock_make_icon_for_id(struct bar_app *app, const char *id,
-		const struct win_entry *fallback_win, int px) {
-	if (id && strcmp(id, "__tiny_files__") == 0) {
-		return make_vector_icon_ex(app, NULL, SVG_FOLDER, px, ICON_PRIMARY, false);
-	}
-	GAppInfo *info = dock_find_app_info_by_id(id);
-	if (info) {
-		GIcon *gi = g_app_info_get_icon(info);
-		GtkWidget *img = gi
-			? gtk_image_new_from_gicon(gi)
-			: gtk_image_new_from_icon_name("application-x-executable");
-		gtk_image_set_pixel_size(GTK_IMAGE(img), px);
-		g_object_unref(info);
-		return img;
-	}
-	if (fallback_win) {
-		return make_app_icon_widget(app, fallback_win->app_id, fallback_win->title, px);
-	}
-	GtkWidget *img = gtk_image_new_from_icon_name("application-x-executable");
-	gtk_image_set_pixel_size(GTK_IMAGE(img), px);
-	return img;
-}
-
-static void dock_launch_app_id(struct bar_app *app, const char *id) {
-	if (!id || !id[0]) return;
-	if (strcmp(id, "__tiny_files__") == 0) {
-		spawn_tiny_files();
-		return;
-	}
-	GAppInfo *info = dock_find_app_info_by_id(id);
-	if (info) {
-		GdkDisplay *disp = gdk_display_get_default();
-		GdkAppLaunchContext *ctx = disp ? gdk_display_get_app_launch_context(disp) : NULL;
-		GError *err = NULL;
-		if (!g_app_info_launch(info, NULL, G_APP_LAUNCH_CONTEXT(ctx), &err)) {
-			if (err) g_error_free(err);
-		}
-		if (ctx) g_object_unref(ctx);
-		g_object_unref(info);
-	}
-	(void)app;
-}
-
-static void on_dock_item_enter(GtkEventControllerMotion *ctrl, double x, double y, gpointer data) {
-	(void)x; (void)y;
-	struct bar_app *app = data;
-	GtkWidget *btn = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(ctrl));
-	const char *tip = g_object_get_data(G_OBJECT(btn), "dock-tip");
-	if (!tip || !tip[0] || !app->dock_tip_card || !app->dock_tip_lbl || !app->dock_fixed) return;
-	gtk_label_set_text(GTK_LABEL(app->dock_tip_lbl), tip);
-	gtk_widget_set_visible(app->dock_tip_card, TRUE);
-
-	graphene_rect_t b = GRAPHENE_RECT_INIT_ZERO;
-	if (gtk_widget_compute_bounds(btn, app->dock_fixed, &b)) {
-		GtkRequisition nat = {0};
-		gtk_widget_get_preferred_size(app->dock_tip_card, NULL, &nat);
-		int tw = nat.width > 0 ? nat.width : 80;
-		int th = nat.height > 0 ? nat.height : 26;
-		int tx = (int)lroundf(b.origin.x + b.size.width * 0.5f - (float)tw * 0.5f);
-		int ty = app->dock_bar_y - th - 12;
-		int ow = (app->out_w > 0) ? app->out_w : 1280;
-		if (tx < 8) tx = 8;
-		if (tx + tw > ow - 8) tx = ow - tw - 8;
-		if (ty < 4) ty = 4;
-		gtk_fixed_move(GTK_FIXED(app->dock_fixed), app->dock_tip_card, tx, ty);
-	}
-}
-
-static void on_dock_item_leave(GtkEventControllerMotion *ctrl, gpointer data) {
-	(void)ctrl;
-	struct bar_app *app = data;
-	if (app->dock_tip_card) gtk_widget_set_visible(app->dock_tip_card, FALSE);
-}
-
-static void on_dock_item_clicked(GtkButton *btn, gpointer user_data) {
-	struct bar_app *app = user_data;
-	const char *win_id = g_object_get_data(G_OBJECT(btn), "dock-win-id");
-	const char *app_id = g_object_get_data(G_OBJECT(btn), "dock-app-id");
-	if (app->dock_drawer_open) set_dock_drawer_open(app, false);
-	if (win_id && win_id[0]) {
-		char *cmd = g_strdup_printf("FOCUS %s\n", win_id);
-		ipc_send(app, cmd);
-		g_free(cmd);
-		return;
-	}
-	if (app_id && app_id[0]) {
-		dock_launch_app_id(app, app_id);
-	}
-}
-
-static void on_dock_ctx_pin_clicked(GtkButton *btn, gpointer data) {
-	(void)btn;
-	struct bar_app *app = data;
-	if (app->dock_ctx_pop) gtk_popover_popdown(GTK_POPOVER(app->dock_ctx_pop));
-	if (!app->dock_ctx_app_id) return;
-	if (dock_is_pinned(app, app->dock_ctx_app_id)) {
-		dock_remove_pin(app, app->dock_ctx_app_id);
-	} else {
-		dock_add_pin(app, app->dock_ctx_app_id);
-	}
-}
-
-static void on_dock_ctx_open_clicked(GtkButton *btn, gpointer data) {
-	(void)btn;
-	struct bar_app *app = data;
-	if (app->dock_ctx_pop) gtk_popover_popdown(GTK_POPOVER(app->dock_ctx_pop));
-	if (app->dock_ctx_app_id) dock_launch_app_id(app, app->dock_ctx_app_id);
-}
-
-static void on_dock_ctx_close_clicked(GtkButton *btn, gpointer data) {
-	(void)btn;
-	struct bar_app *app = data;
-	if (app->dock_ctx_pop) gtk_popover_popdown(GTK_POPOVER(app->dock_ctx_pop));
-	if (app->dock_ctx_win_id && app->dock_ctx_win_id[0]) {
-		char *cmd = g_strdup_printf("CLOSE %s\n", app->dock_ctx_win_id);
-		ipc_send(app, cmd);
-		g_free(cmd);
-	}
-}
-
-static void on_dock_item_right_click(GtkGestureClick *g, int n_press, double x, double y, gpointer data) {
-	(void)n_press; (void)x; (void)y;
-	struct bar_app *app = data;
-	GtkWidget *btn = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(g));
-	const char *app_id = g_object_get_data(G_OBJECT(btn), "dock-app-id");
-	const char *win_id = g_object_get_data(G_OBJECT(btn), "dock-win-id");
-	if (app->dock_tip_card) gtk_widget_set_visible(app->dock_tip_card, FALSE);
-
-	g_free(app->dock_ctx_app_id);
-	g_free(app->dock_ctx_win_id);
-	app->dock_ctx_app_id = g_strdup(app_id ? app_id : "");
-	app->dock_ctx_win_id = g_strdup(win_id ? win_id : "");
-
-	if (app->dock_ctx_pop) {
-		gtk_widget_unparent(app->dock_ctx_pop);
-		app->dock_ctx_pop = NULL;
-	}
-	GtkWidget *pop = gtk_popover_new();
-	gtk_popover_set_has_arrow(GTK_POPOVER(pop), FALSE);
-	gtk_popover_set_position(GTK_POPOVER(pop), GTK_POS_TOP);
-	gtk_widget_add_css_class(pop, "dock-ctx");
-
-	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
-	if (app_id && app_id[0]) {
-		bool pinned = dock_is_pinned(app, app_id);
-		GtkWidget *pin_b = gtk_button_new_with_label(
-			pinned ? TR("从任务栏取消固定", "Unpin from Dock")
-			       : TR("固定到任务栏", "Pin to Dock"));
-		gtk_widget_add_css_class(pin_b, "dock-ctx-btn");
-		g_signal_connect(pin_b, "clicked", G_CALLBACK(on_dock_ctx_pin_clicked), app);
-		gtk_box_append(GTK_BOX(box), pin_b);
-
-		GtkWidget *open_b = gtk_button_new_with_label(
-			(win_id && win_id[0]) ? TR("新建窗口", "New Window")
-			                      : TR("打开应用", "Open"));
-		gtk_widget_add_css_class(open_b, "dock-ctx-btn");
-		g_signal_connect(open_b, "clicked", G_CALLBACK(on_dock_ctx_open_clicked), app);
-		gtk_box_append(GTK_BOX(box), open_b);
-	}
-	if (win_id && win_id[0]) {
-		GtkWidget *close_b = gtk_button_new_with_label(TR("关闭窗口", "Close Window"));
-		gtk_widget_add_css_class(close_b, "dock-ctx-btn");
-		gtk_widget_add_css_class(close_b, "dock-ctx-danger");
-		g_signal_connect(close_b, "clicked", G_CALLBACK(on_dock_ctx_close_clicked), app);
-		gtk_box_append(GTK_BOX(box), close_b);
-	}
-
-	gtk_popover_set_child(GTK_POPOVER(pop), box);
-	gtk_widget_set_parent(pop, btn);
-	app->dock_ctx_pop = pop;
-	gtk_popover_popup(GTK_POPOVER(pop));
-}
-
-static GdkContentProvider *on_drawer_drag_prepare(GtkDragSource *src, double x, double y, gpointer data);
-static void on_drawer_drag_begin(GtkDragSource *src, GdkDrag *drag, gpointer data);
-static void on_drawer_drag_end(GtkDragSource *src, GdkDrag *drag, gboolean delete_data, gpointer data);
-
-static GtkWidget *dock_build_slot(struct bar_app *app, const char *app_id,
-		const char *label, const char *win_id, bool running, bool focused,
-		const struct win_entry *fallback_win) {
-	GtkWidget *col = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-	gtk_widget_set_valign(col, GTK_ALIGN_CENTER);
-	gtk_widget_set_halign(col, GTK_ALIGN_CENTER);
-
-	GtkWidget *btn = gtk_button_new();
-	gtk_widget_add_css_class(btn, "dock-item");
-	gtk_button_set_child(GTK_BUTTON(btn), dock_make_icon_for_id(app, app_id, fallback_win, 38));
-	g_object_set_data_full(G_OBJECT(btn), "dock-app-id", g_strdup(app_id ? app_id : ""), g_free);
-	g_object_set_data_full(G_OBJECT(btn), "dock-win-id", g_strdup(win_id ? win_id : ""), g_free);
-	g_object_set_data_full(G_OBJECT(btn), "dock-tip", g_strdup(label ? label : ""), g_free);
-	g_signal_connect(btn, "clicked", G_CALLBACK(on_dock_item_clicked), app);
-
-	GtkEventController *mot = gtk_event_controller_motion_new();
-	g_signal_connect(mot, "enter", G_CALLBACK(on_dock_item_enter), app);
-	g_signal_connect(mot, "leave", G_CALLBACK(on_dock_item_leave), app);
-	gtk_widget_add_controller(btn, mot);
-
-	GtkGesture *rclick = gtk_gesture_click_new();
-	gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(rclick), 3);
-	g_signal_connect(rclick, "pressed", G_CALLBACK(on_dock_item_right_click), app);
-	gtk_widget_add_controller(btn, GTK_EVENT_CONTROLLER(rclick));
-
-	if (app_id && app_id[0]) {
-		char *drag_id = g_strdup(app_id);
-		g_object_set_data_full(G_OBJECT(btn), "dock-drag-id", drag_id, g_free);
-		GtkDragSource *ds = gtk_drag_source_new();
-		gtk_drag_source_set_actions(ds, GDK_ACTION_COPY);
-		g_object_set_data(G_OBJECT(ds), "dock-app", app);
-		g_signal_connect(ds, "prepare", G_CALLBACK(on_drawer_drag_prepare), drag_id);
-		g_signal_connect(ds, "drag-begin", G_CALLBACK(on_drawer_drag_begin),
-			gtk_button_get_child(GTK_BUTTON(btn)));
-		g_signal_connect(ds, "drag-end", G_CALLBACK(on_drawer_drag_end), app);
-		gtk_widget_add_controller(btn, GTK_EVENT_CONTROLLER(ds));
-	}
-
-	GtkWidget *ind_wrap = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-	gtk_widget_set_halign(ind_wrap, GTK_ALIGN_CENTER);
-	gtk_widget_add_css_class(ind_wrap, "dock-ind-wrap");
-	GtkWidget *ind = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-	gtk_widget_add_css_class(ind, focused ? "dock-ind-focus" : (running ? "dock-ind-run" : "dock-ind-none"));
-	gtk_box_append(GTK_BOX(ind_wrap), ind);
-
-	gtk_box_append(GTK_BOX(col), btn);
-	gtk_box_append(GTK_BOX(col), ind_wrap);
-	g_object_set_data(G_OBJECT(col), "dock-btn", btn);
-	gtk_widget_add_css_class(btn, "dock-mag-0");
-	return col;
-}
-
-static void rebuild_dock_icons(struct bar_app *app) {
-	if (!app || !app->dock_pins_box) return;
-	if (app->dock_ctx_pop) {
-		gtk_widget_unparent(app->dock_ctx_pop);
-		app->dock_ctx_pop = NULL;
-	}
-	GtkWidget *child;
-	while ((child = gtk_widget_get_first_child(app->dock_pins_box)) != NULL) {
-		gtk_box_remove(GTK_BOX(app->dock_pins_box), child);
-	}
-	if (!app->dock_pins) load_dock_pins(app);
-
-	GPtrArray *used_win_idx = g_ptr_array_new();
-	/* 1. Pinned apps */
-	for (guint i = 0; i < app->dock_pins->len; i++) {
-		const char *pid = g_ptr_array_index(app->dock_pins, i);
-		if (!pid || !pid[0]) continue;
-		const char *label = NULL;
-		if (strcmp(pid, "__tiny_files__") == 0) {
-			label = TR("文件管理", "Files");
-		} else {
-			GAppInfo *info = dock_find_app_info_by_id(pid);
-			static char lbl_buf[128];
-			if (info) {
-				snprintf(lbl_buf, sizeof(lbl_buf), "%s",
-					g_app_info_get_display_name(info) ? g_app_info_get_display_name(info) : pid);
-				label = lbl_buf;
-				g_object_unref(info);
-			} else {
-				label = pid;
-			}
-		}
-
-		bool running = false;
-		bool focused = false;
-		const char *target_win_id = NULL;
-		const struct win_entry *match_win = NULL;
-		if (app->pending_wins) {
-			for (guint j = 0; j < app->pending_wins->len; j++) {
-				struct win_entry *w = g_ptr_array_index(app->pending_wins, j);
-				char *wid_app = dock_match_id_for_win(w);
-				if (wid_app && strcmp(wid_app, pid) == 0) {
-					running = true;
-					g_ptr_array_add(used_win_idx, GUINT_TO_POINTER(j + 1));
-					if (!target_win_id || w->focused) {
-						target_win_id = w->id;
-						match_win = w;
-					}
-					if (w->focused) focused = true;
-				}
-				g_free(wid_app);
-			}
-		}
-		gtk_box_append(GTK_BOX(app->dock_pins_box),
-			dock_build_slot(app, pid, label, target_win_id, running, focused, match_win));
-	}
-
-	/* 2. Unpinned running windows */
-	if (app->pending_wins) {
-		for (guint j = 0; j < app->pending_wins->len; j++) {
-			bool matched = false;
-			for (guint k = 0; k < used_win_idx->len; k++) {
-				if (GPOINTER_TO_UINT(g_ptr_array_index(used_win_idx, k)) == j + 1) {
-					matched = true;
-					break;
-				}
-			}
-			if (matched) continue;
-			struct win_entry *w = g_ptr_array_index(app->pending_wins, j);
-			char *app_id = dock_match_id_for_win(w);
-			const char *tip = (w->title && w->title[0]) ? w->title
-				: ((w->app_id && w->app_id[0]) ? w->app_id : "App");
-			gtk_box_append(GTK_BOX(app->dock_pins_box),
-				dock_build_slot(app, app_id, tip, w->id, true, w->focused, w));
-			g_free(app_id);
-		}
-	}
-	g_ptr_array_free(used_win_idx, TRUE);
-	update_dock_layout_and_input(app);
-}
-
-static void sync_dock_drawer_morph(struct bar_app *app);
-
-static void update_dock_layout_and_input(struct bar_app *app) {
-	if (!app || !app->dock_win || !app->dock_shell || !app->dock_fixed) return;
-	if (!app->dock_enabled) {
-		gtk_widget_set_visible(app->dock_shell, FALSE);
-		if (app->dock_drawer_card) gtk_widget_set_visible(app->dock_drawer_card, FALSE);
-		if (app->dock_tip_card) gtk_widget_set_visible(app->dock_tip_card, FALSE);
-		ipc_send(app, "DOCK_BLUR 0\n");
-		update_surface_input_rect(app->dock_win, 0, 0, 0, 0);
-		return;
-	}
-
-	gtk_widget_set_visible(app->dock_shell, TRUE);
-	int ow = (app->out_w > 0) ? app->out_w : 1280;
-	int oh = (app->out_h > 0) ? app->out_h : 720;
-	int top_inset = 42; /* BAR_TOP + BAR_HEIGHT */
-	int win_h = (oh > top_inset + 200) ? (oh - top_inset) : oh;
-
-	int bw = ow;
-	int bh = 48;
-	int bx = 0;
-	int by = win_h - bh;
-
-	if (app->dock_style == 1) {
-		/* macOS Liquid Glass floating centered capsule Dock */
-		gtk_widget_add_css_class(app->dock_shell, "dock-shell-glass");
-		if (app->dock_drawer_card) gtk_widget_add_css_class(app->dock_drawer_card, "dock-drawer-glass");
-		int n_items = 2;
-		if (app->dock_pins_box) {
-			n_items = 0;
-			for (GtkWidget *c = gtk_widget_get_first_child(app->dock_pins_box);
-					c; c = gtk_widget_get_next_sibling(c)) {
-				if (gtk_widget_get_visible(c)) n_items++;
-			}
-			if (n_items < 1) n_items = 1;
-		}
-		int r = clamp_int(app->dock_glass_radius, 0, 28);
-		double blur_a = clamp_d(app->dock_glass_blur, 0.0, 1.0);
-		/* Measure exact intrinsic width of dock contents (no stale hardcoded per-icon width) */
-		GtkWidget *dock_inner_m = gtk_widget_get_first_child(app->dock_shell);
-		gtk_widget_set_size_request(app->dock_shell, -1, 64);
-		int nat_w = 0;
-		if (dock_inner_m) {
-			gtk_widget_measure(dock_inner_m, GTK_ORIENTATION_HORIZONTAL, -1, NULL, &nat_w, NULL, NULL);
-		}
-		if (nat_w > 0) {
-			bw = nat_w + 26; /* 12px left/right CSS padding + 1px left/right border */
-		} else {
-			bw = n_items * 54 + 84;
-		}
-		if (bw > ow - 48) bw = ow - 48;
-		if (bw < 150) bw = 150;
-		bh = 64;
-		bx = (ow - bw) / 2;
-		by = win_h - bh - 11;
-		if (blur_a > 0.01) {
-			char blur_cmd[96];
-			snprintf(blur_cmd, sizeof(blur_cmd), "DOCK_BLUR %d %d %d %d %d %.3f\n",
-				bx, top_inset + by, bw, bh, r, blur_a);
-			ipc_send(app, blur_cmd);
-		} else {
-			ipc_send(app, "DOCK_BLUR 0\n");
-		}
-		ipc_send(app, "DOCK_INSET 80\n");
-	} else {
-		gtk_widget_remove_css_class(app->dock_shell, "dock-shell-glass");
-		if (app->dock_drawer_card) gtk_widget_remove_css_class(app->dock_drawer_card, "dock-drawer-glass");
-		ipc_send(app, "DOCK_BLUR 0\n");
-		ipc_send(app, "DOCK_INSET 48\n");
-	}
-
-	/* Also center icons vertically inside floating Liquid Glass Dock */
-	GtkWidget *dock_inner = gtk_widget_get_first_child(app->dock_shell);
-	if (dock_inner) {
-		if (app->dock_style == 1) {
-			gtk_widget_set_valign(dock_inner, GTK_ALIGN_CENTER);
-			gtk_widget_set_margin_bottom(dock_inner, 0);
-		} else {
-			gtk_widget_set_valign(dock_inner, GTK_ALIGN_END);
-			gtk_widget_set_margin_bottom(dock_inner, 2);
-		}
-	}
-
-	if (by < 8) by = 8;
-	app->dock_bar_x = bx;
-	app->dock_bar_y = by;
-	app->dock_bar_w = bw;
-	app->dock_bar_h = bh;
-	gtk_widget_set_size_request(app->dock_shell, bw, bh);
-	gtk_fixed_move(GTK_FIXED(app->dock_fixed), app->dock_shell, bx, by);
-
-	GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(app->dock_win));
-	if (!surf) return;
-	/* Include generous headroom for hover magnification */
-	cairo_rectangle_int_t rc_bar = {bx > 16 ? bx - 16 : 0, by - 18, bw + 32, bh + 28};
-	cairo_region_t *reg = cairo_region_create_rectangle(&rc_bar);
-
-	if (app->dock_drawer_open && app->dock_drawer_card) {
-		int gap = (app->dock_style == 1) ? 14 : 0;
-		int dw = 740;
-		int dh = 440;
-		if (dw > ow - 48) dw = ow - 48;
-		if (dh > win_h - bh - gap - 36) dh = win_h - bh - gap - 36;
-		if (dh < 220) dh = 220;
-		int dx = (ow - dw) / 2;
-		int dy = by - dh - gap;
-		if (dy < 8) dy = 8;
-		app->dock_drw_x = dx;
-		app->dock_drw_y = dy;
-		app->dock_drw_w = dw;
-		app->dock_drw_h = dh;
-		if (app->dock_drw_tick_id == 0 && gtk_widget_get_visible(app->dock_drawer_card)) {
-			app->dd_cw = (double)dw;
-			app->dd_ch = (double)dh;
-			app->dd_x = app->dd_tx = (double)dx;
-			app->dd_y = app->dd_ty = (double)dy;
-			app->dd_w = app->dd_tw = (double)dw;
-			app->dd_h = app->dd_th = (double)dh;
-			app->dd_r = app->dd_tr = (app->dock_style == 1) ? 24.0 : 28.0;
-			app->dd_alpha = 1.0;
-			app->dd_genie_p = 1.0;
-			sync_dock_drawer_morph(app);
-		}
-		cairo_rectangle_int_t rc_drw = {dx, dy, dw, dh};
-		cairo_region_union_rectangle(reg, &rc_drw);
-	} else if (app->dock_drawer_card && app->dock_drw_tick_id == 0) {
-		gtk_widget_set_visible(app->dock_drawer_card, FALSE);
-	}
-
-	gdk_surface_set_input_region(surf, reg);
-	cairo_region_destroy(reg);
-}
-
-static void on_dock_drawer_fade_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
-	(void)area;
-	struct bar_app *app = data;
-	if (app->dock_style == 1) {
-		/* Glass drawer stays translucent; use a very gentle dark bottom scrim */
-		cairo_pattern_t *pat = cairo_pattern_create_linear(0.0, 0.0, 0.0, (double)h);
-		cairo_pattern_add_color_stop_rgba(pat, 0.0, 0.06, 0.09, 0.13, 0.0);
-		cairo_pattern_add_color_stop_rgba(pat, 1.0, 0.06, 0.09, 0.13, 0.36);
-		cairo_set_source(cr, pat);
-		cairo_rectangle(cr, 0.0, 0.0, (double)w, (double)h);
-		cairo_fill(cr);
-		cairo_pattern_destroy(pat);
-		return;
-	}
-	const struct m3_palette *m = &app->m3;
-	cairo_pattern_t *pat = cairo_pattern_create_linear(0.0, 0.0, 0.0, (double)h);
-	cairo_pattern_add_color_stop_rgba(pat, 0.0, m->surface[0], m->surface[1], m->surface[2], 0.0);
-	cairo_pattern_add_color_stop_rgba(pat, 0.65, m->surface[0], m->surface[1], m->surface[2], 0.72);
-	cairo_pattern_add_color_stop_rgba(pat, 1.0, m->surface[0], m->surface[1], m->surface[2], 1.0);
-	cairo_set_source(cr, pat);
-	cairo_rectangle(cr, 0.0, 0.0, (double)w, (double)h);
-	cairo_fill(cr);
-	cairo_pattern_destroy(pat);
-}
-
-static void sync_dock_drawer_morph(struct bar_app *app) {
-	if (!app || !app->dock_drawer_card || !app->dock_fixed) return;
-	int ix = app->dock_drw_x;
-	int cw = (app->dock_drw_w > 1) ? app->dock_drw_w : (int)lround(app->dd_cw);
-	int ch = (app->dock_drw_h > 1) ? app->dock_drw_h : (int)lround(app->dd_ch);
-	if (cw < 2) cw = 2;
-	if (ch < 2) ch = 2;
-
-	/* Pure 1:1 vertical slide-up from the Dock's top edge (zero scaling, zero jaggies) */
-	double p = clamp_d(app->dd_genie_p, 0.0, 1.0);
-	double e = 1.0 - pow(1.0 - p, 3.0); /* smooth ease-out cubic */
-	double slide_dist = 28.0;
-	int iy = app->dock_drw_y + (int)lround((1.0 - e) * slide_dist);
-	double alpha = e;
-
-	if (app->dock_style == 1) {
-		static const double glass_rgb[3] = {0.075, 0.105, 0.148};
-		double bg_a = (app->bar_glass ? 0.80 : 0.66) * alpha;
-		tiny_morph_bin_set_bg(app->dock_drawer_card, glass_rgb, bg_a);
-		tiny_morph_bin_set_border(app->dock_drawer_card, 1.0, 1.0, 1.0, 0.20 * alpha, 1.0);
-		if (!app->bar_glass && app->island_phase == ANIM_HIDDEN) {
-			if (alpha > 0.02) {
-				char cmd[96];
-				snprintf(cmd, sizeof(cmd), "ISLAND_BLUR %d %d %d %d %d %.3f\n",
-					ix, 36 + iy, cw, ch, (int)lround(app->dd_r),
-					clamp_d(app->dock_glass_blur * alpha, 0.0, 1.0));
-				ipc_send(app, cmd);
-			} else {
-				ipc_send(app, "ISLAND_BLUR 0\n");
-			}
-		}
-	} else {
-		tiny_morph_bin_set_bg(app->dock_drawer_card, app->m3.surface, 1.0 * alpha);
-		tiny_morph_bin_set_border(app->dock_drawer_card, 0.0, 0.0, 0.0, 0.0, 0.0);
-	}
-
-	tiny_morph_bin_set_node_cache(app->dock_drawer_card, app->dock_drw_tick_id != 0);
-	gtk_fixed_move(GTK_FIXED(app->dock_fixed), app->dock_drawer_card, (double)ix, (double)iy);
-	tiny_morph_bin_update(app->dock_drawer_card, cw, ch, cw, ch, app->dd_r, alpha);
-}
-
-static gboolean on_dock_drawer_anim_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer data) {
-	(void)widget;
-	struct bar_app *app = data;
-	gint64 now_us = gdk_frame_clock_get_frame_time(clock);
-	gint64 nom_us = bar_nom_dt_us(app);
-	gint64 dt_us = (app->dock_drw_last_us > 0) ? (now_us - app->dock_drw_last_us) : nom_us;
-	if (dt_us <= 0 || dt_us > nom_us * 3) dt_us = nom_us;
-	if (dt_us > 33333) dt_us = 33333;
-	app->dock_drw_last_us = now_us;
-	double dt = (double)dt_us / 1000000.0;
-
-	double dur = app->dock_drawer_open ? 0.22 : 0.18;
-	double step = dt / dur;
-	if (app->dock_drawer_open) {
-		app->dd_genie_p += step;
-		if (app->dd_genie_p >= 1.0) app->dd_genie_p = 1.0;
-	} else {
-		app->dd_genie_p -= step;
-		if (app->dd_genie_p <= 0.0) app->dd_genie_p = 0.0;
-	}
-	app->dd_alpha = app->dd_genie_p;
-
-	bool settled = app->dock_drawer_open
-		? (app->dd_genie_p >= 1.0)
-		: (app->dd_genie_p <= 0.0);
-
-	if (settled) {
-		app->dock_drw_tick_id = 0;
-		app->dock_drw_last_us = 0;
-		sync_dock_drawer_morph(app);
-		if (!app->dock_drawer_open) {
-			gtk_widget_set_visible(app->dock_drawer_card, FALSE);
-			sync_bar_glass_blur(app);
-			update_dock_layout_and_input(app);
-		}
-		return G_SOURCE_REMOVE;
-	}
-	sync_dock_drawer_morph(app);
-	return G_SOURCE_CONTINUE;
-}
-
-static void set_dock_drawer_open(struct bar_app *app, bool open) {
-	if (!app) return;
-	if (!app->dock_enabled) open = false;
-	if (app->dock_drawer_open == open) return;
-	app->dock_drawer_open = open;
-	if (app->dock_drawer_btn) {
-		if (open) gtk_widget_add_css_class(app->dock_drawer_btn, "dock-drawer-btn-open");
-		else gtk_widget_remove_css_class(app->dock_drawer_btn, "dock-drawer-btn-open");
-	}
-	double target_r = (app->dock_style == 1) ? 24.0 : 28.0;
-	app->dd_r = app->dd_tr = target_r;
-	if (open) {
-		if (app->dock_tip_card) gtk_widget_set_visible(app->dock_tip_card, FALSE);
-		populate_dock_drawer(app);
-		update_dock_layout_and_input(app);
-		app->dd_cw = (double)app->dock_drw_w;
-		app->dd_ch = (double)app->dock_drw_h;
-		if (app->dock_drw_tick_id == 0) {
-			app->dd_genie_p = 0.0;
-			app->dd_alpha = 0.0;
-		}
-		if (app->dock_drawer_card) {
-			tiny_morph_bin_invalidate_cache(app->dock_drawer_card, false);
-			gtk_widget_set_visible(app->dock_drawer_card, TRUE);
-		}
-		ipc_send(app, "DOCK_FOCUS\n");
-	} else {
-		if (app->dock_drw_tick_id == 0) {
-			app->dd_genie_p = 1.0;
-			app->dd_alpha = 1.0;
-		}
-		ipc_send(app, "RESTORE_FOCUS\n");
-	}
-	if (app->dock_drawer_card && app->dock_drw_tick_id == 0) {
-		app->dock_drw_last_us = 0;
-		app->dock_drw_tick_id = gtk_widget_add_tick_callback(
-			app->dock_drawer_card, on_dock_drawer_anim_tick, app, NULL);
-	}
-	sync_dock_drawer_morph(app);
-}
-
-static void on_dock_drawer_btn_clicked(GtkButton *btn, gpointer data) {
-	(void)btn;
-	struct bar_app *app = data;
-	set_dock_drawer_open(app, !app->dock_drawer_open);
-}
-
-static int dock_calc_drop_index(struct bar_app *app, double drop_x, int *out_bar_x) {
-	int pin_cnt = app->dock_pins ? (int)app->dock_pins->len : 0;
-	int idx = 0;
-	double drop_x_fx = drop_x + (double)app->dock_bar_x;
-	double bar_x = -1.0;
-	int i = 0;
-	double prev_right = -1.0;
-	GtkWidget *c = app->dock_pins_box ? gtk_widget_get_first_child(app->dock_pins_box) : NULL;
-	while (c && i < pin_cnt) {
-		graphene_rect_t b = GRAPHENE_RECT_INIT_ZERO;
-		if (gtk_widget_compute_bounds(c, app->dock_fixed, &b)) {
-			double mid = (double)b.origin.x + (double)b.size.width * 0.5;
-			if (drop_x_fx < mid) {
-				idx = i;
-				bar_x = (prev_right >= 0.0) ? ((prev_right + (double)b.origin.x) * 0.5)
-				                            : ((double)b.origin.x - 5.0);
-				if (out_bar_x) *out_bar_x = (int)lround(bar_x);
-				return idx;
-			}
-			prev_right = (double)b.origin.x + (double)b.size.width;
-			idx = i + 1;
-		}
-		c = gtk_widget_get_next_sibling(c);
-		i++;
-	}
-	if (prev_right >= 0.0) {
-		bar_x = prev_right + 5.0;
-	} else if (app->dock_pins_box) {
-		graphene_rect_t b = GRAPHENE_RECT_INIT_ZERO;
-		if (gtk_widget_compute_bounds(app->dock_pins_box, app->dock_fixed, &b)) {
-			bar_x = (double)b.origin.x;
-		}
-	}
-	if (out_bar_x) *out_bar_x = (int)lround(bar_x);
-	return idx;
-}
-
-static void dock_update_drop_indicator(struct bar_app *app, double drop_x) {
-	int bar_x = -1;
-	app->dock_drop_idx = dock_calc_drop_index(app, drop_x, &bar_x);
-	if (app->dock_drop_bar && app->dock_fixed && bar_x >= 0) {
-		int by = app->dock_bar_y + (app->dock_bar_h - 26) / 2;
-		gtk_fixed_move(GTK_FIXED(app->dock_fixed), app->dock_drop_bar, bar_x - 1, by);
-		gtk_widget_set_visible(app->dock_drop_bar, TRUE);
-	}
-}
-
-static void dock_set_item_mag_level(GtkWidget *btn, int level) {
-	if (level < 0) level = 0;
-	if (level > 10) level = 10;
-	int prev = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "dock-mag-lvl"));
-	if (prev == level) return;
-	char old_cls[16], new_cls[16];
-	snprintf(old_cls, sizeof(old_cls), "dock-mag-%d", prev);
-	snprintf(new_cls, sizeof(new_cls), "dock-mag-%d", level);
-	gtk_widget_remove_css_class(btn, old_cls);
-	gtk_widget_add_css_class(btn, new_cls);
-	g_object_set_data(G_OBJECT(btn), "dock-mag-lvl", GINT_TO_POINTER(level));
-}
-
-static void dock_update_magnify(struct bar_app *app, bool active, double shell_x) {
-	if (!app || !app->dock_pins_box || !app->dock_shell) return;
-	const double R = 76.0;
-	GtkWidget *c = gtk_widget_get_first_child(app->dock_pins_box);
-	while (c) {
-		GtkWidget *btn = g_object_get_data(G_OBJECT(c), "dock-btn");
-		if (btn) {
-			int lvl = 0;
-			if (active) {
-				graphene_rect_t b = GRAPHENE_RECT_INIT_ZERO;
-				if (gtk_widget_compute_bounds(c, app->dock_shell, &b)) {
-					double cx = (double)b.origin.x + (double)b.size.width * 0.5;
-					double d = fabs(shell_x - cx);
-					if (d < R) {
-						double w = 0.5 * (1.0 + cos(G_PI * d / R));
-						lvl = (int)lround(pow(w, 1.8) * 10.0);
-					}
-				}
-			}
-			dock_set_item_mag_level(btn, lvl);
-		}
-		c = gtk_widget_get_next_sibling(c);
-	}
-}
-
-static void on_dock_shell_motion(GtkEventControllerMotion *ctrl, double x, double y, gpointer data) {
-	(void)ctrl; (void)y;
-	struct bar_app *app = data;
-	dock_update_magnify(app, true, x);
-}
-
-static void on_dock_shell_leave(GtkEventControllerMotion *ctrl, gpointer data) {
-	(void)ctrl;
-	struct bar_app *app = data;
-	dock_update_magnify(app, false, 0.0);
-}
-
-static gboolean on_dock_drop(GtkDropTarget *target, const GValue *value, double x, double y, gpointer data) {
-	(void)target; (void)y;
-	struct bar_app *app = data;
-	if (app->dock_shell) gtk_widget_remove_css_class(app->dock_shell, "dock-shell-drop");
-	if (app->dock_drop_bar) gtk_widget_set_visible(app->dock_drop_bar, FALSE);
-	if (G_VALUE_HOLDS_STRING(value)) {
-		const char *id = g_value_get_string(value);
-		if (id && id[0]) {
-			int idx = dock_calc_drop_index(app, x, NULL);
-			dock_insert_pin_at(app, id, idx);
-			return TRUE;
-		}
-	}
-	return FALSE;
-}
-
-static GdkDragAction on_dock_drop_enter(GtkDropTarget *target, double x, double y, gpointer data) {
-	(void)target; (void)y;
-	struct bar_app *app = data;
-	if (app->dock_shell) gtk_widget_add_css_class(app->dock_shell, "dock-shell-drop");
-	dock_update_drop_indicator(app, x);
-	return GDK_ACTION_COPY;
-}
-
-static GdkDragAction on_dock_drop_motion(GtkDropTarget *target, double x, double y, gpointer data) {
-	(void)target; (void)y;
-	struct bar_app *app = data;
-	dock_update_drop_indicator(app, x);
-	return GDK_ACTION_COPY;
-}
-
-static void on_dock_drop_leave(GtkDropTarget *target, gpointer data) {
-	(void)target;
-	struct bar_app *app = data;
-	if (app->dock_shell) gtk_widget_remove_css_class(app->dock_shell, "dock-shell-drop");
-	if (app->dock_drop_bar) gtk_widget_set_visible(app->dock_drop_bar, FALSE);
-}
-
-static GdkContentProvider *on_drawer_drag_prepare(GtkDragSource *src, double x, double y, gpointer data) {
-	(void)x; (void)y;
-	const char *app_id = data;
-	(void)src;
-	if (!app_id || !app_id[0]) return NULL;
-	return gdk_content_provider_new_typed(G_TYPE_STRING, app_id);
-}
-
-static void on_drawer_drag_begin(GtkDragSource *src, GdkDrag *drag, gpointer data) {
-	(void)drag;
-	GtkWidget *icon_w = data;
-	struct bar_app *app = g_object_get_data(G_OBJECT(src), "dock-app");
-	if (app) {
-		if (app->active_dock_drag_src) g_object_unref(app->active_dock_drag_src);
-		app->active_dock_drag_src = g_object_ref(src);
-	}
-	if (icon_w) {
-		GdkPaintable *pt = gtk_widget_paintable_new(icon_w);
-		gtk_drag_source_set_icon(src, pt, 20, 20);
-		g_object_unref(pt);
-	}
-}
-
-static void on_drawer_drag_end(GtkDragSource *src, GdkDrag *drag, gboolean delete_data, gpointer data) {
-	(void)drag; (void)delete_data;
-	struct bar_app *app = data;
-	if (app) {
-		if (app->active_dock_drag_src == src) {
-			g_object_unref(app->active_dock_drag_src);
-			app->active_dock_drag_src = NULL;
-		}
-		if (app->dock_shell) gtk_widget_remove_css_class(app->dock_shell, "dock-shell-drop");
-		if (app->dock_drop_bar) gtk_widget_set_visible(app->dock_drop_bar, FALSE);
-	}
-}
-
-static void on_drawer_app_clicked(GtkButton *btn, gpointer data) {
-	struct bar_app *app = data;
-	const char *app_id = g_object_get_data(G_OBJECT(btn), "drawer-app-id");
-	set_dock_drawer_open(app, false);
-	if (app_id && app_id[0]) dock_launch_app_id(app, app_id);
-}
-
-static gboolean __attribute__((unused)) dock_drawer_filter_func(GtkFlowBoxChild *child, gpointer data) {
-	struct bar_app *app = data;
-	if (!app->dock_drawer_entry) return TRUE;
-	const char *q = gtk_editable_get_text(GTK_EDITABLE(app->dock_drawer_entry));
-	if (!q || !q[0]) return TRUE;
-	const char *hay = g_object_get_data(G_OBJECT(child), "drawer-hay");
-	if (!hay) return TRUE;
-	char *ql = g_utf8_strdown(q, -1);
-	bool ok = (strstr(hay, ql) != NULL);
-	g_free(ql);
-	return ok;
-}
-
-static void __attribute__((unused)) on_dock_drawer_search_changed(GtkEditable *ed, gpointer data) {
-	(void)ed;
-	struct bar_app *app = data;
-	if (app->dock_drawer_flow) gtk_flow_box_invalidate_filter(GTK_FLOW_BOX(app->dock_drawer_flow));
-}
-
-static gboolean on_dock_key_pressed(GtkEventControllerKey *ctrl, guint keyval,
-		guint keycode, GdkModifierType state, gpointer data) {
-	(void)ctrl; (void)keycode; (void)state;
-	struct bar_app *app = data;
-	if (keyval == GDK_KEY_Escape && app->dock_drawer_open) {
-		set_dock_drawer_open(app, false);
-		return TRUE;
-	}
-	return FALSE;
-}
-
-static void populate_dock_drawer(struct bar_app *app) {
-	if (!app || !app->dock_drawer_flow) return;
-	GtkWidget *child;
-	while ((child = gtk_widget_get_first_child(app->dock_drawer_flow)) != NULL) {
-		gtk_flow_box_remove(GTK_FLOW_BOX(app->dock_drawer_flow), child);
-	}
-
-	/* Built-in Files app */
-	{
-		GtkWidget *btn = gtk_button_new();
-		gtk_widget_add_css_class(btn, "dock-app-tile");
-		GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-		gtk_widget_set_halign(vbox, GTK_ALIGN_CENTER);
-		GtkWidget *ico = make_vector_icon_ex(app, NULL, SVG_FOLDER, 50, ICON_PRIMARY, false);
-		GtkWidget *lbl = gtk_label_new(TR("文件管理", "Files"));
-		gtk_widget_add_css_class(lbl, "dock-app-lbl");
-		gtk_label_set_ellipsize(GTK_LABEL(lbl), PANGO_ELLIPSIZE_END);
-		gtk_label_set_max_width_chars(GTK_LABEL(lbl), 11);
-		gtk_box_append(GTK_BOX(vbox), ico);
-		gtk_box_append(GTK_BOX(vbox), lbl);
-		gtk_button_set_child(GTK_BUTTON(btn), vbox);
-		char *fid = g_strdup("__tiny_files__");
-		g_object_set_data_full(G_OBJECT(btn), "drawer-app-id", fid, g_free);
-		g_signal_connect(btn, "clicked", G_CALLBACK(on_drawer_app_clicked), app);
-
-		GtkDragSource *ds = gtk_drag_source_new();
-		gtk_drag_source_set_actions(ds, GDK_ACTION_COPY);
-		g_object_set_data(G_OBJECT(ds), "dock-app", app);
-		g_signal_connect(ds, "prepare", G_CALLBACK(on_drawer_drag_prepare), fid);
-		g_signal_connect(ds, "drag-begin", G_CALLBACK(on_drawer_drag_begin), ico);
-		g_signal_connect(ds, "drag-end", G_CALLBACK(on_drawer_drag_end), app);
-		gtk_widget_add_controller(btn, GTK_EVENT_CONTROLLER(ds));
-
-		GtkWidget *fc = gtk_flow_box_child_new();
-		gtk_flow_box_child_set_child(GTK_FLOW_BOX_CHILD(fc), btn);
-		g_object_set_data_full(G_OBJECT(fc), "drawer-hay", g_strdup("文件管理 files kasumi-files"), g_free);
-		gtk_flow_box_append(GTK_FLOW_BOX(app->dock_drawer_flow), fc);
-	}
-
-	GList *all_apps = g_app_info_get_all();
-	GPtrArray *visible = g_ptr_array_new();
-	for (GList *l = all_apps; l; l = l->next) {
-		GAppInfo *info = G_APP_INFO(l->data);
-		if (g_app_info_should_show(info)) {
-			g_ptr_array_add(visible, g_object_ref(info));
-		}
-	}
-	g_list_free_full(all_apps, g_object_unref);
-	g_ptr_array_sort(visible, compare_app_info);
-
-	for (guint i = 0; i < visible->len; i++) {
-		GAppInfo *info = g_ptr_array_index(visible, i);
-		const char *did = g_app_info_get_id(info);
-		if (!did || !did[0]) continue;
-		const char *name = g_app_info_get_display_name(info);
-		const char *exec = g_app_info_get_executable(info);
-
-		GtkWidget *btn = gtk_button_new();
-		gtk_widget_add_css_class(btn, "dock-app-tile");
-		GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-		gtk_widget_set_halign(vbox, GTK_ALIGN_CENTER);
-
-		GIcon *gicon = g_app_info_get_icon(info);
-		GtkWidget *img = gicon
-			? gtk_image_new_from_gicon(gicon)
-			: gtk_image_new_from_icon_name("application-x-executable");
-		gtk_image_set_pixel_size(GTK_IMAGE(img), 50);
-
-		GtkWidget *lbl = gtk_label_new(name ? name : "App");
-		gtk_widget_add_css_class(lbl, "dock-app-lbl");
-		gtk_label_set_lines(GTK_LABEL(lbl), 1);
-		gtk_label_set_ellipsize(GTK_LABEL(lbl), PANGO_ELLIPSIZE_END);
-		gtk_label_set_max_width_chars(GTK_LABEL(lbl), 11);
-
-		gtk_box_append(GTK_BOX(vbox), img);
-		gtk_box_append(GTK_BOX(vbox), lbl);
-		gtk_button_set_child(GTK_BUTTON(btn), vbox);
-
-		char *did_copy = g_strdup(did);
-		g_object_set_data_full(G_OBJECT(btn), "drawer-app-id", did_copy, g_free);
-		g_signal_connect(btn, "clicked", G_CALLBACK(on_drawer_app_clicked), app);
-
-		GtkDragSource *ds = gtk_drag_source_new();
-		gtk_drag_source_set_actions(ds, GDK_ACTION_COPY);
-		g_object_set_data(G_OBJECT(ds), "dock-app", app);
-		g_signal_connect(ds, "prepare", G_CALLBACK(on_drawer_drag_prepare), did_copy);
-		g_signal_connect(ds, "drag-begin", G_CALLBACK(on_drawer_drag_begin), img);
-		g_signal_connect(ds, "drag-end", G_CALLBACK(on_drawer_drag_end), app);
-		gtk_widget_add_controller(btn, GTK_EVENT_CONTROLLER(ds));
-
-		char *hay_raw = g_strdup_printf("%s %s %s",
-			name ? name : "", exec ? exec : "", did);
-		GtkWidget *fc = gtk_flow_box_child_new();
-		gtk_flow_box_child_set_child(GTK_FLOW_BOX_CHILD(fc), btn);
-		g_object_set_data_full(G_OBJECT(fc), "drawer-hay", g_utf8_strdown(hay_raw, -1), g_free);
-		g_free(hay_raw);
-		gtk_flow_box_append(GTK_FLOW_BOX(app->dock_drawer_flow), fc);
-	}
-	g_ptr_array_free(visible, TRUE);
-}
-
-static void sync_dock_enabled_state(struct bar_app *app) {
-	if (!app) return;
-	char msg[32];
-	snprintf(msg, sizeof(msg), "DOCK_ENABLED %d\n", app->dock_enabled ? 1 : 0);
-	ipc_send(app, msg);
-	if (!app->dock_enabled && app->dock_drawer_open) {
-		app->dock_drawer_open = false;
-	}
-	if (app->dock_win) {
-		if (app->dock_enabled) {
-			gtk_widget_set_visible(app->dock_win, TRUE);
-			gtk_window_present(GTK_WINDOW(app->dock_win));
-			rebuild_dock_icons(app);
-			update_dock_layout_and_input(app);
-		} else {
-			update_surface_input_rect(app->dock_win, 0, 0, 0, 0);
-			gtk_widget_set_visible(app->dock_win, FALSE);
-		}
-	}
-}
-
-static gboolean on_dock_enabled_toggled(GtkSwitch *sw, gboolean state, gpointer user_data) {
-	(void)sw;
-	struct bar_app *app = user_data;
-	app->dock_enabled = state;
-	save_bar_settings(app);
-	sync_dock_enabled_state(app);
-	return FALSE;
-}
-
-static void on_dock_reset_pins_clicked(GtkButton *btn, gpointer user_data) {
-	(void)btn;
-	struct bar_app *app = user_data;
-	dock_seed_default_pins(app);
-	save_dock_pins(app);
-	dock_update_pin_cnt_label(app);
-	rebuild_dock_icons(app);
-}
-
-static void build_dock_window(struct bar_app *app, GtkApplication *gtk_app) {
-	load_dock_pins(app);
-	app->dock_win = gtk_application_window_new(gtk_app);
-	gtk_window_set_decorated(GTK_WINDOW(app->dock_win), FALSE);
-	gtk_window_set_hide_on_close(GTK_WINDOW(app->dock_win), TRUE);
-	gtk_window_set_title(GTK_WINDOW(app->dock_win), "__tiny_niri_dock__");
-	gtk_window_set_default_size(GTK_WINDOW(app->dock_win), 1280, 680);
-	gtk_widget_add_css_class(app->dock_win, "di-overlay-win");
-
-	app->dock_fixed = gtk_fixed_new();
-	gtk_window_set_child(GTK_WINDOW(app->dock_win), app->dock_fixed);
-
-	/* Full-width bottom Google/Win-style Taskbar strip */
-	app->dock_shell = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-	gtk_widget_add_css_class(app->dock_shell, "dock-shell");
-	gtk_widget_set_valign(app->dock_shell, GTK_ALIGN_CENTER);
-
-	GtkWidget *dock_inner = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-	gtk_widget_set_halign(dock_inner, GTK_ALIGN_CENTER);
-	gtk_widget_set_valign(dock_inner, GTK_ALIGN_END);
-	gtk_widget_set_margin_bottom(dock_inner, 2);
-	gtk_widget_set_hexpand(dock_inner, TRUE);
-
-	app->dock_drawer_btn = gtk_button_new();
-	gtk_widget_add_css_class(app->dock_drawer_btn, "dock-drawer-btn");
-	gtk_button_set_child(GTK_BUTTON(app->dock_drawer_btn),
-		make_vector_icon(app, NULL, SVG_DOCK_DRAWER, 29, ICON_DOCK_DRAWER));
-	g_signal_connect(app->dock_drawer_btn, "clicked", G_CALLBACK(on_dock_drawer_btn_clicked), app);
-	gtk_box_append(GTK_BOX(dock_inner), app->dock_drawer_btn);
-
-	GtkWidget *sep = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-	gtk_widget_add_css_class(sep, "dock-sep");
-	gtk_widget_set_valign(sep, GTK_ALIGN_CENTER);
-	gtk_box_append(GTK_BOX(dock_inner), sep);
-
-	app->dock_pins_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-	gtk_box_append(GTK_BOX(dock_inner), app->dock_pins_box);
-	gtk_box_append(GTK_BOX(app->dock_shell), dock_inner);
-
-	/* Drop target on the Dock capsule so drawer apps can be dragged to pin */
-	GtkDropTarget *dt = gtk_drop_target_new(G_TYPE_STRING, GDK_ACTION_COPY);
-	g_signal_connect(dt, "enter", G_CALLBACK(on_dock_drop_enter), app);
-	g_signal_connect(dt, "motion", G_CALLBACK(on_dock_drop_motion), app);
-	g_signal_connect(dt, "leave", G_CALLBACK(on_dock_drop_leave), app);
-	g_signal_connect(dt, "drop", G_CALLBACK(on_dock_drop), app);
-	gtk_widget_add_controller(app->dock_shell, GTK_EVENT_CONTROLLER(dt));
-
-	/* Distance-based fish-eye magnification on hover */
-	GtkEventController *smot = gtk_event_controller_motion_new();
-	g_signal_connect(smot, "motion", G_CALLBACK(on_dock_shell_motion), app);
-	g_signal_connect(smot, "leave", G_CALLBACK(on_dock_shell_leave), app);
-	gtk_widget_add_controller(app->dock_shell, smot);
-
-	/* Insertion indicator line shown while dragging over the Dock */
-	app->dock_drop_bar = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-	gtk_widget_add_css_class(app->dock_drop_bar, "dock-drop-bar");
-	gtk_widget_set_can_target(app->dock_drop_bar, FALSE);
-	gtk_widget_set_visible(app->dock_drop_bar, FALSE);
-
-	/* Floating hover tooltip pill */
-	app->dock_tip_card = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-	gtk_widget_add_css_class(app->dock_tip_card, "dock-tip-card");
-	app->dock_tip_lbl = gtk_label_new("");
-	gtk_box_append(GTK_BOX(app->dock_tip_card), app->dock_tip_lbl);
-	gtk_widget_set_visible(app->dock_tip_card, FALSE);
-
-	/* Google Tablet-style App Drawer Card wrapped in Dynamic Island morph container */
-	GtkWidget *drw_inner = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-	gtk_widget_add_css_class(drw_inner, "dock-drawer-card");
-
-	GtkWidget *handle = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-	gtk_widget_add_css_class(handle, "dock-drawer-handle");
-	gtk_widget_set_halign(handle, GTK_ALIGN_CENTER);
-	gtk_box_append(GTK_BOX(drw_inner), handle);
-	app->dock_drawer_entry = NULL;
-
-	app->dock_drawer_flow = gtk_flow_box_new();
-	gtk_widget_add_css_class(app->dock_drawer_flow, "dock-drawer-grid");
-	gtk_widget_set_valign(app->dock_drawer_flow, GTK_ALIGN_START);
-	gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(app->dock_drawer_flow), 5);
-	gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(app->dock_drawer_flow), 5);
-	gtk_flow_box_set_homogeneous(GTK_FLOW_BOX(app->dock_drawer_flow), TRUE);
-	gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(app->dock_drawer_flow), 12);
-	gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(app->dock_drawer_flow), 16);
-	gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(app->dock_drawer_flow), GTK_SELECTION_NONE);
-
-	app->dock_drawer_scroll = gtk_scrolled_window_new();
-	gtk_widget_set_vexpand(app->dock_drawer_scroll, TRUE);
-	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(app->dock_drawer_scroll),
-		GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(app->dock_drawer_scroll),
-		app->dock_drawer_flow);
-
-	GtkWidget *drw_ov = gtk_overlay_new();
-	gtk_widget_set_vexpand(drw_ov, TRUE);
-	gtk_overlay_set_child(GTK_OVERLAY(drw_ov), app->dock_drawer_scroll);
-	app->dock_drw_fade = gtk_drawing_area_new();
-	gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(app->dock_drw_fade), 48);
-	gtk_widget_set_valign(app->dock_drw_fade, GTK_ALIGN_END);
-	gtk_widget_set_hexpand(app->dock_drw_fade, TRUE);
-	gtk_widget_set_can_target(app->dock_drw_fade, FALSE);
-	gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(app->dock_drw_fade),
-		on_dock_drawer_fade_draw, app, NULL);
-	gtk_overlay_add_overlay(GTK_OVERLAY(drw_ov), app->dock_drw_fade);
-
-	gtk_box_append(GTK_BOX(drw_inner), drw_ov);
-
-	app->dock_drawer_card = tiny_morph_bin_new(drw_inner);
-	gtk_widget_add_css_class(app->dock_drawer_card, "di-card-shell");
-	gtk_widget_set_visible(app->dock_drawer_card, FALSE);
-
-	gtk_fixed_put(GTK_FIXED(app->dock_fixed), app->dock_shell, 0, 620);
-	gtk_fixed_put(GTK_FIXED(app->dock_fixed), app->dock_drop_bar, 200, 628);
-	gtk_fixed_put(GTK_FIXED(app->dock_fixed), app->dock_tip_card, 200, 560);
-	gtk_fixed_put(GTK_FIXED(app->dock_fixed), app->dock_drawer_card, 200, 180);
-
-	GtkEventController *dk = gtk_event_controller_key_new();
-	g_signal_connect(dk, "key-pressed", G_CALLBACK(on_dock_key_pressed), app);
-	gtk_widget_add_controller(app->dock_win, dk);
-
-	rebuild_dock_icons(app);
-	gtk_widget_set_visible(app->dock_win, app->dock_enabled);
-	if (app->dock_enabled) {
-		gtk_window_present(GTK_WINDOW(app->dock_win));
-		update_dock_layout_and_input(app);
-	}
 }
 
 static void about_read_os_pretty_name(char *buf, size_t sz) {
@@ -9739,19 +11568,31 @@ static void about_refresh_labels(struct bar_app *app, GtkWidget *about_card) {
 	}
 }
 
-static GtkWidget *make_about_kv_row(const char *key, GtkWidget **out_val) {
+
+
+static void on_stg_open_media_clicked(GtkButton *btn, gpointer data) {
+	(void)btn;
+	struct bar_app *app = data;
+	if (!app) return;
+	show_island(app, ISLAND_SINGLE_HUB, app->notch_btn);
+	hub_apply_view(app, 1);
+}
+
+static GtkWidget *make_stg_kv_row(const char *key, GtkWidget **out_val) {
 	GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+	gtk_widget_add_css_class(row, "stg-kv-row");
 	gtk_widget_set_hexpand(row, TRUE);
 	GtkWidget *kl = gtk_label_new(key);
-	gtk_widget_add_css_class(kl, "di-subtitle");
+	gtk_widget_add_css_class(kl, "stg-kv-key");
 	gtk_widget_set_halign(kl, GTK_ALIGN_START);
-	gtk_widget_set_size_request(kl, 88, -1);
+	gtk_widget_set_size_request(kl, 92, -1);
 	GtkWidget *vl = gtk_label_new("--");
-	gtk_widget_add_css_class(vl, "di-row-title");
+	gtk_widget_add_css_class(vl, "stg-kv-val");
 	gtk_widget_set_hexpand(vl, TRUE);
 	gtk_widget_set_halign(vl, GTK_ALIGN_END);
 	gtk_label_set_ellipsize(GTK_LABEL(vl), PANGO_ELLIPSIZE_END);
 	gtk_label_set_selectable(GTK_LABEL(vl), TRUE);
+	gtk_widget_set_tooltip_text(vl, "--");
 	gtk_box_append(GTK_BOX(row), kl);
 	gtk_box_append(GTK_BOX(row), vl);
 	if (out_val) *out_val = vl;
@@ -9759,405 +11600,460 @@ static GtkWidget *make_about_kv_row(const char *key, GtkWidget **out_val) {
 }
 
 static GtkWidget *build_home_page(struct bar_app *app) {
-	if (app->bar_glass_alpha <= 0.01) app->bar_glass_alpha = 0.56;
-	if (app->bar_glass_radius < 0 || app->bar_glass_radius > 24) app->bar_glass_radius = 12;
+	app->bar_glass = true;
+	app->bar_glass_radius = 20;
+	app->bar_glass_alpha = 0.90;
+	app->bar_glass_blur = 1.00;
 
-	/* Unused legacy telemetry pointers kept NULL */
-	app->home_user_lbl = NULL;
-	app->home_uptime_lbl = NULL;
-	app->home_cpu_lbl = NULL;
-	app->home_ram_lbl = NULL;
-	app->home_chart_area = NULL;
-
-	GtkWidget *root = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 14);
-	gtk_widget_add_css_class(root, "di-page");
+	GtkWidget *root = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	gtk_widget_add_css_class(root, "stg-root");
 	gtk_widget_set_hexpand(root, TRUE);
 	gtk_widget_set_vexpand(root, TRUE);
 
-	/* Left sidebar (Noctalia-style clean category tabs) */
-	GtkWidget *nav = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
-	gtk_widget_set_size_request(nav, 148, -1);
-	gtk_widget_set_vexpand(nav, TRUE);
+	/* ------------------------------------------------------------- Sidebar */
+	GtkWidget *sidebar_bg = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_widget_add_css_class(sidebar_bg, "stg-sidebar");
+	gtk_widget_set_size_request(sidebar_bg, 176, -1);
+	gtk_widget_set_hexpand(sidebar_bg, FALSE);
+	gtk_widget_set_vexpand(sidebar_bg, TRUE);
 
-	GtkWidget *nav_title = gtk_label_new(TR("设置", "Settings"));
-	gtk_widget_set_halign(nav_title, GTK_ALIGN_START);
-	gtk_widget_set_margin_start(nav_title, 10);
-	gtk_widget_set_margin_bottom(nav_title, 8);
-	gtk_widget_add_css_class(nav_title, "di-hero-num");
-	gtk_box_append(GTK_BOX(nav), nav_title);
+	GtkWidget *side = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+	gtk_widget_set_hexpand(side, TRUE);
+	gtk_widget_set_vexpand(side, TRUE);
+	gtk_widget_set_margin_start(side, 12);
+	gtk_widget_set_margin_end(side, 12);
+	gtk_widget_set_margin_top(side, 12);
+	gtk_widget_set_margin_bottom(side, 10);
 
-	app->home_back_btn = gtk_button_new_with_label(TR("← 返回", "← Back"));
-	gtk_widget_add_css_class(app->home_back_btn, "di-chip");
-	gtk_widget_set_margin_bottom(app->home_back_btn, 4);
-	g_signal_connect(app->home_back_btn, "clicked", G_CALLBACK(on_home_back_clicked), app);
-	gtk_widget_set_visible(app->home_back_btn, app->bar_style == 1);
-	gtk_box_append(GTK_BOX(nav), app->home_back_btn);
+	GtkWidget *brand = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+	gtk_widget_set_margin_start(brand, 4);
+	gtk_widget_set_margin_bottom(brand, 6);
+	GtkWidget *brand_tile = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	gtk_widget_add_css_class(brand_tile, "stg-brand-tile");
+	gtk_widget_set_size_request(brand_tile, 28, 28);
+	gtk_widget_set_hexpand(brand_tile, FALSE);
+	gtk_widget_set_valign(brand_tile, GTK_ALIGN_CENTER);
+	GtkWidget *brand_k = gtk_label_new("K");
+	gtk_widget_set_hexpand(brand_k, TRUE);
+	gtk_widget_set_halign(brand_k, GTK_ALIGN_CENTER);
+	gtk_box_append(GTK_BOX(brand_tile), brand_k);
+	GtkWidget *brand_txt = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_widget_set_valign(brand_txt, GTK_ALIGN_CENTER);
+	GtkWidget *brand_name = gtk_label_new("Kasumi");
+	gtk_widget_add_css_class(brand_name, "stg-brand-name");
+	gtk_widget_set_halign(brand_name, GTK_ALIGN_START);
+	GtkWidget *brand_sub = gtk_label_new("Dynamic Island");
+	gtk_widget_add_css_class(brand_sub, "stg-brand-sub");
+	gtk_widget_set_halign(brand_sub, GTK_ALIGN_START);
+	gtk_box_append(GTK_BOX(brand_txt), brand_name);
+	gtk_box_append(GTK_BOX(brand_txt), brand_sub);
+	gtk_box_append(GTK_BOX(brand), brand_tile);
+	gtk_box_append(GTK_BOX(brand), brand_txt);
+	gtk_box_append(GTK_BOX(side), brand);
 
+	/* Stack is created before the nav so each nav button can carry its page
+	 * and stack pointers as object data. */
 	GtkWidget *stk = gtk_stack_new();
 	gtk_stack_set_transition_type(GTK_STACK(stk), GTK_STACK_TRANSITION_TYPE_CROSSFADE);
 	gtk_stack_set_transition_duration(GTK_STACK(stk), 150);
+	gtk_stack_set_hhomogeneous(GTK_STACK(stk), FALSE);
+	gtk_stack_set_vhomogeneous(GTK_STACK(stk), FALSE);
 	gtk_widget_set_hexpand(stk, TRUE);
 	gtk_widget_set_vexpand(stk, TRUE);
+	app->home_stack = stk;
 
-	const char *tab_names[4] = {"appearance", "dock", "display", "about"};
-	const char *tab_labels[4] = {
-		TR("外观", "Appearance"),
-		"Dock",
-		TR("显示设置", "Display"),
-		TR("关于本机", "About"),
+	static const char *const tab_keys[5] = {
+		"appearance", "media", "panels", "display", "about"
 	};
-	for (int i = 0; i < 4; i++) {
-		GtkWidget *tb = gtk_button_new_with_label(tab_labels[i]);
-		gtk_widget_add_css_class(tb, "di-chip");
-		if (i == 0) gtk_widget_add_css_class(tb, "di-chip-active");
-		GtkWidget *lbl = gtk_button_get_child(GTK_BUTTON(tb));
-		if (lbl) gtk_widget_set_halign(lbl, GTK_ALIGN_START);
-		g_object_set_data(G_OBJECT(tb), "settings-stack", stk);
-		g_object_set_data(G_OBJECT(tb), "settings-page", (gpointer)tab_names[i]);
-		g_object_set_data(G_OBJECT(tb), "settings-nav", nav);
-		g_signal_connect(tb, "clicked", G_CALLBACK(on_settings_nav_clicked), app);
-		gtk_box_append(GTK_BOX(nav), tb);
+	static const char *const tab_icons[5] = {
+		"󰸌", "󰎈", "󰕾", "󰍹", "󰋼"
+	};
+	const char *tab_labels[5] = {
+		TR("外观", "Appearance"),
+		TR("媒体", "Player"),
+		TR("面板", "Panels"),
+		TR("显示", "Display"),
+		TR("关于", "About"),
+	};
+
+	GtkWidget *nav = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+	gtk_widget_set_hexpand(nav, TRUE);
+	app->home_nav = nav;
+	for (int i = 0; i < 5; i++) {
+		GtkWidget *b = gtk_button_new();
+		gtk_widget_add_css_class(b, "stg-nav");
+		if (i == 0) gtk_widget_add_css_class(b, "stg-nav-active");
+		gtk_widget_set_focus_on_click(b, FALSE);
+		gtk_widget_set_cursor_from_name(b, "pointer");
+		GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 11);
+		gtk_widget_set_hexpand(row, TRUE);
+		GtkWidget *ico = gtk_label_new(tab_icons[i]);
+		gtk_widget_add_css_class(ico, "stg-nav-ico");
+		gtk_widget_set_valign(ico, GTK_ALIGN_CENTER);
+		GtkWidget *lbl = gtk_label_new(tab_labels[i]);
+		gtk_widget_set_hexpand(lbl, TRUE);
+		gtk_widget_set_halign(lbl, GTK_ALIGN_START);
+		gtk_widget_set_valign(lbl, GTK_ALIGN_CENTER);
+		gtk_label_set_ellipsize(GTK_LABEL(lbl), PANGO_ELLIPSIZE_END);
+		gtk_box_append(GTK_BOX(row), ico);
+		gtk_box_append(GTK_BOX(row), lbl);
+		gtk_button_set_child(GTK_BUTTON(b), row);
+		g_object_set_data(G_OBJECT(b), "settings-stack", stk);
+		g_object_set_data(G_OBJECT(b), "settings-page", (gpointer)tab_keys[i]);
+		g_object_set_data(G_OBJECT(b), "settings-nav", nav);
+		g_signal_connect(b, "clicked", G_CALLBACK(on_stg_nav_clicked), app);
+		gtk_box_append(GTK_BOX(nav), b);
 	}
+	gtk_box_append(GTK_BOX(side), nav);
 
-	/* --- Page 1: Appearance --- */
-	GtkWidget *ap_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
-	GtkWidget *ap_hdr = gtk_label_new(TR("外观", "Appearance"));
-	gtk_widget_set_halign(ap_hdr, GTK_ALIGN_START);
-	gtk_widget_add_css_class(ap_hdr, "di-title");
-	gtk_box_append(GTK_BOX(ap_page), ap_hdr);
+	GtkWidget *spacer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_widget_set_vexpand(spacer, TRUE);
+	gtk_box_append(GTK_BOX(side), spacer);
 
-	GtkWidget *ap_card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
-	gtk_widget_add_css_class(ap_card, "di-tonal-card");
+	GtkWidget *sep = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_widget_add_css_class(sep, "stg-sep");
+	gtk_widget_set_margin_bottom(sep, 8);
+	gtk_box_append(GTK_BOX(side), sep);
 
-	GtkWidget *theme_seg = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-	gtk_widget_add_css_class(theme_seg, "di-seg-wrap");
-	GtkWidget *moon_b = gtk_button_new();
-	gtk_widget_add_css_class(moon_b, "di-chip");
-	gtk_widget_add_css_class(moon_b, "di-theme-btn");
-	if (!app->is_light_theme) gtk_widget_add_css_class(moon_b, "di-chip-active");
-	gtk_button_set_child(GTK_BUTTON(moon_b), make_vector_icon(app, NULL, NULL, 16, ICON_MOON));
-	g_signal_connect(moon_b, "clicked", G_CALLBACK(on_settings_moon_clicked), app);
-	GtkWidget *sun_b = gtk_button_new();
-	gtk_widget_add_css_class(sun_b, "di-chip");
-	gtk_widget_add_css_class(sun_b, "di-theme-btn");
-	if (app->is_light_theme) gtk_widget_add_css_class(sun_b, "di-chip-active");
-	gtk_button_set_child(GTK_BUTTON(sun_b), make_vector_icon(app, NULL, NULL, 16, ICON_SUN));
-	g_signal_connect(sun_b, "clicked", G_CALLBACK(on_settings_sun_clicked), app);
-	gtk_box_append(GTK_BOX(theme_seg), moon_b);
-	gtk_box_append(GTK_BOX(theme_seg), sun_b);
-	gtk_box_append(GTK_BOX(ap_card),
-		make_setting_row(TR("明暗主题", "Theme Mode"), NULL, theme_seg));
-
-	GtkWidget *glass_sw = gtk_switch_new();
-	gtk_switch_set_active(GTK_SWITCH(glass_sw), app->bar_glass);
-	g_signal_connect(glass_sw, "state-set", G_CALLBACK(on_bar_glass_toggled), app);
-	app->bar_glass_row = make_setting_row(TR("状态栏毛玻璃", "Bar Frosted Glass"), TR("仅对默认样式生效", "Default style only"), glass_sw);
-	gtk_box_append(GTK_BOX(ap_card), app->bar_glass_row);
-
-	GtkWidget *r_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-	GtkWidget *r_scale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0.0, 20.0, 1.0);
-	gtk_widget_set_size_request(r_scale, 130, -1);
-	gtk_scale_set_draw_value(GTK_SCALE(r_scale), FALSE);
-	gtk_range_set_value(GTK_RANGE(r_scale), (double)app->bar_glass_radius);
-	char rbuf[16];
-	snprintf(rbuf, sizeof(rbuf), "%dpx", app->bar_glass_radius);
-	app->bar_glass_r_lbl = gtk_label_new(rbuf);
-	gtk_widget_add_css_class(app->bar_glass_r_lbl, "di-subtitle");
-	gtk_widget_set_size_request(app->bar_glass_r_lbl, 36, -1);
-	g_signal_connect(r_scale, "value-changed", G_CALLBACK(on_bar_glass_radius_changed), app);
-	gtk_box_append(GTK_BOX(r_box), r_scale);
-	gtk_box_append(GTK_BOX(r_box), app->bar_glass_r_lbl);
-	app->bar_glass_r_row = make_setting_row(TR("毛玻璃圆角", "Glass Radius"), NULL, r_box);
-	gtk_box_append(GTK_BOX(ap_card), app->bar_glass_r_row);
-
-	GtkWidget *a_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-	GtkWidget *a_scale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0.10, 0.90, 0.02);
-	gtk_widget_set_size_request(a_scale, 130, -1);
-	gtk_scale_set_draw_value(GTK_SCALE(a_scale), FALSE);
-	gtk_range_set_value(GTK_RANGE(a_scale), app->bar_glass_alpha);
-	char abuf[16];
-	snprintf(abuf, sizeof(abuf), "%.0f%%", app->bar_glass_alpha * 100.0);
-	app->bar_glass_a_lbl = gtk_label_new(abuf);
-	gtk_widget_add_css_class(app->bar_glass_a_lbl, "di-subtitle");
-	gtk_widget_set_size_request(app->bar_glass_a_lbl, 36, -1);
-	g_signal_connect(a_scale, "value-changed", G_CALLBACK(on_bar_glass_alpha_changed), app);
-	gtk_box_append(GTK_BOX(a_box), a_scale);
-	gtk_box_append(GTK_BOX(a_box), app->bar_glass_a_lbl);
-	app->bar_glass_a_row = make_setting_row(TR("毛玻璃透明度", "Glass Opacity"), NULL, a_box);
-	gtk_box_append(GTK_BOX(ap_card), app->bar_glass_a_row);
-
-	GtkWidget *b_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-	GtkWidget *b_scale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0.0, 1.0, 0.02);
-	gtk_widget_set_size_request(b_scale, 130, -1);
-	gtk_scale_set_draw_value(GTK_SCALE(b_scale), FALSE);
-	gtk_range_set_value(GTK_RANGE(b_scale), app->bar_glass_blur);
-	char bbuf[16];
-	snprintf(bbuf, sizeof(bbuf), "%.0f%%", app->bar_glass_blur * 100.0);
-	app->bar_glass_b_lbl = gtk_label_new(bbuf);
-	gtk_widget_add_css_class(app->bar_glass_b_lbl, "di-subtitle");
-	gtk_widget_set_size_request(app->bar_glass_b_lbl, 36, -1);
-	g_signal_connect(b_scale, "value-changed", G_CALLBACK(on_bar_glass_blur_changed), app);
-	gtk_box_append(GTK_BOX(b_box), b_scale);
-	gtk_box_append(GTK_BOX(b_box), app->bar_glass_b_lbl);
-	app->bar_glass_b_row = make_setting_row(TR("毛玻璃模糊度", "Glass Blur"), NULL, b_box);
-	gtk_box_append(GTK_BOX(ap_card), app->bar_glass_b_row);
-	sync_bar_glass_controls_sensitive(app);
-
-	/* Top Bar Style selector */
-	GtkWidget *bs_seg = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-	gtk_widget_add_css_class(bs_seg, "di-seg-wrap");
-	const char *bs_lbls[3] = { TR("默认", "Default"), TR("灵动岛", "Island"), TR("胶囊分段", "Pills") };
-	for (int i = 0; i < 3; i++) {
-		GtkWidget *sb = gtk_button_new_with_label(bs_lbls[i]);
-		gtk_widget_add_css_class(sb, "di-chip");
-		if (app->bar_style == i) gtk_widget_add_css_class(sb, "di-chip-active");
-		g_object_set_data(G_OBJECT(sb), "bar-style", GINT_TO_POINTER(i));
-		g_signal_connect(sb, "clicked", G_CALLBACK(on_bar_style_btn_clicked), app);
-		app->bar_style_btns[i] = sb;
-		gtk_box_append(GTK_BOX(bs_seg), sb);
+	app->home_back_btn = gtk_button_new();
+	gtk_widget_add_css_class(app->home_back_btn, "stg-back");
+	gtk_widget_set_focus_on_click(app->home_back_btn, FALSE);
+	gtk_widget_set_cursor_from_name(app->home_back_btn, "pointer");
+	{
+		GtkWidget *brow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+		gtk_widget_set_hexpand(brow, TRUE);
+		GtkWidget *arrow = gtk_label_new("←");
+		GtkWidget *bl = gtk_label_new(TR("返回灵动岛", "Back to island"));
+		gtk_widget_set_halign(bl, GTK_ALIGN_START);
+		gtk_box_append(GTK_BOX(brow), arrow);
+		gtk_box_append(GTK_BOX(brow), bl);
+		gtk_button_set_child(GTK_BUTTON(app->home_back_btn), brow);
 	}
-	gtk_box_append(GTK_BOX(ap_card),
-		make_setting_row(TR("状态栏样式", "Bar Style"), NULL, bs_seg));
+	g_signal_connect(app->home_back_btn, "clicked", G_CALLBACK(on_home_back_clicked), app);
+	gtk_box_append(GTK_BOX(side), app->home_back_btn);
 
-	gtk_box_append(GTK_BOX(ap_page), ap_card);
-	gtk_stack_add_named(GTK_STACK(stk), ap_page, "appearance");
+	GtkWidget *cfgpath = gtk_label_new("~/.config/kasumi");
+	gtk_widget_add_css_class(cfgpath, "stg-config-path");
+	gtk_widget_set_halign(cfgpath, GTK_ALIGN_START);
+	gtk_widget_set_margin_start(cfgpath, 6);
+	gtk_widget_set_margin_top(cfgpath, 2);
+	gtk_label_set_ellipsize(GTK_LABEL(cfgpath), PANGO_ELLIPSIZE_MIDDLE);
+	gtk_box_append(GTK_BOX(side), cfgpath);
 
-	/* --- Page 2: Dock --- */
-	GtkWidget *dk_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
-	GtkWidget *dk_hdr = gtk_label_new("Dock");
-	gtk_widget_set_halign(dk_hdr, GTK_ALIGN_START);
-	gtk_widget_add_css_class(dk_hdr, "di-title");
-	gtk_box_append(GTK_BOX(dk_page), dk_hdr);
+	gtk_box_append(GTK_BOX(sidebar_bg), side);
+	gtk_box_append(GTK_BOX(root), sidebar_bg);
 
-	GtkWidget *dk_card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
-	gtk_widget_add_css_class(dk_card, "di-tonal-card");
+	/* ------------------------------------------------------------- Content */
+	GtkWidget *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_widget_set_hexpand(content, TRUE);
+	gtk_widget_set_vexpand(content, TRUE);
 
-	GtkWidget *dock_sw = gtk_switch_new();
-	gtk_switch_set_active(GTK_SWITCH(dock_sw), app->dock_enabled);
-	g_signal_connect(dock_sw, "state-set", G_CALLBACK(on_dock_enabled_toggled), app);
-	gtk_box_append(GTK_BOX(dk_card),
-		make_setting_row(TR("启用 Dock", "Enable Dock"), NULL, dock_sw));
+	GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+	gtk_widget_set_margin_start(header, 20);
+	gtk_widget_set_margin_end(header, 18);
+	gtk_widget_set_margin_top(header, 14);
+	gtk_widget_set_valign(header, GTK_ALIGN_START);
+	GtkWidget *h_titles = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+	gtk_widget_set_hexpand(h_titles, TRUE);
+	const char *init_title = NULL, *init_sub = NULL;
+	stg_section_meta("appearance", &init_title, &init_sub);
+	app->home_title_lbl = gtk_label_new(init_title);
+	gtk_widget_add_css_class(app->home_title_lbl, "stg-title");
+	gtk_widget_set_halign(app->home_title_lbl, GTK_ALIGN_START);
+	app->home_sub_lbl = gtk_label_new(init_sub);
+	gtk_widget_add_css_class(app->home_sub_lbl, "stg-subtitle");
+	gtk_widget_set_halign(app->home_sub_lbl, GTK_ALIGN_START);
+	gtk_box_append(GTK_BOX(h_titles), app->home_title_lbl);
+	gtk_box_append(GTK_BOX(h_titles), app->home_sub_lbl);
+	GtkWidget *close_btn = gtk_button_new_with_label("󰅖");
+	gtk_widget_add_css_class(close_btn, "stg-close");
+	gtk_widget_set_tooltip_text(close_btn, TR("关闭", "Close"));
+	gtk_widget_set_valign(close_btn, GTK_ALIGN_CENTER);
+	gtk_widget_set_focus_on_click(close_btn, FALSE);
+	g_signal_connect(close_btn, "clicked", G_CALLBACK(on_panel_close_clicked), app);
+	gtk_box_append(GTK_BOX(header), h_titles);
+	gtk_box_append(GTK_BOX(header), close_btn);
+	gtk_box_append(GTK_BOX(content), header);
 
-	/* Dock Style selector: Default full-width vs macOS Liquid Glass */
-	GtkWidget *ds_seg = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-	gtk_widget_add_css_class(ds_seg, "di-seg-wrap");
-	const char *ds_lbls[2] = { TR("默认任务栏", "Taskbar"), TR("悬浮", "Floating") };
-	for (int i = 0; i < 2; i++) {
-		GtkWidget *db = gtk_button_new_with_label(ds_lbls[i]);
-		gtk_widget_add_css_class(db, "di-chip");
-		if (app->dock_style == i) gtk_widget_add_css_class(db, "di-chip-active");
-		g_object_set_data(G_OBJECT(db), "dock-style", GINT_TO_POINTER(i));
-		g_signal_connect(db, "clicked", G_CALLBACK(on_dock_style_btn_clicked), app);
-		app->dock_style_btns[i] = db;
-		gtk_box_append(GTK_BOX(ds_seg), db);
+	/* ----------------------------------------------------- Appearance page */
+	GtkWidget *ap_page = NULL;
+	GtkWidget *ap_scroll = stg_scroll_page_new(&ap_page);
+	{
+		GtkWidget *grp = stg_group_new(TR("主题", "Theme"),
+			TR("灵动岛固定使用 OLED 深色表面；此选项同时调整顶栏与强调色。",
+			   "The island keeps its OLED dark surface; this also tints the bar and accents."));
+		const char *theme_opts[2] = { TR("深色", "Dark"), TR("浅色", "Light") };
+		GtkWidget *seg = stg_make_seg(theme_opts, 2, app->is_light_theme ? 1 : 0,
+			G_CALLBACK(on_stg_theme_clicked), app);
+		gtk_box_append(GTK_BOX(grp),
+			stg_make_row("󰸌", TR("明暗主题", "Theme"), TR("深色 / 浅色", "Dark / light"), seg));
+		gtk_box_append(GTK_BOX(ap_page), grp);
 	}
-	gtk_box_append(GTK_BOX(dk_card),
-		make_setting_row(TR("Dock 样式", "Dock Style"), NULL, ds_seg));
+	{
+		GtkWidget *grp = stg_group_new(TR("展开与收起", "Opening"),
+			TR("鼠标悬停与收起态播放器的行为。", "Hover opening and the compact media pill."));
+		GtkWidget *hover_sw = stg_make_switch(app->island_hover_open,
+			G_CALLBACK(on_island_hover_open_toggled), app);
+		gtk_box_append(GTK_BOX(grp),
+			stg_make_row("󰍹", TR("悬停展开灵动岛", "Expand on hover"),
+				TR("鼠标移入顶栏时自动展开；关闭后点击展开", "Open when the pointer enters the bar; click to open when off"),
+				hover_sw));
+		GtkWidget *compact_sw = stg_make_switch(app->island_compact_controls,
+			G_CALLBACK(on_island_compact_toggled), app);
+		app->home_compact_sw_a = compact_sw;
+		gtk_box_append(GTK_BOX(grp),
+			stg_make_row("󰎈", TR("收起时显示播放控制", "Compact media controls"),
+				TR("收起态胶囊显示上一首 / 播放 / 下一首", "Show previous / play / next in the collapsed pill"),
+				compact_sw));
+		gtk_box_append(GTK_BOX(ap_page), grp);
+	}
+	gtk_stack_add_named(GTK_STACK(stk), ap_scroll, "appearance");
 
-	/* Liquid Glass Dock sliders (radius / opacity / blur) */
-	GtkWidget *dr_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-	GtkWidget *dr_scale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0.0, 28.0, 1.0);
-	gtk_widget_set_size_request(dr_scale, 130, -1);
-	gtk_scale_set_draw_value(GTK_SCALE(dr_scale), FALSE);
-	gtk_range_set_value(GTK_RANGE(dr_scale), (double)app->dock_glass_radius);
-	char drbuf[16];
-	snprintf(drbuf, sizeof(drbuf), "%dpx", app->dock_glass_radius);
-	app->dock_glass_r_lbl = gtk_label_new(drbuf);
-	gtk_widget_add_css_class(app->dock_glass_r_lbl, "di-subtitle");
-	gtk_widget_set_size_request(app->dock_glass_r_lbl, 38, -1);
-	g_signal_connect(dr_scale, "value-changed", G_CALLBACK(on_dock_glass_radius_changed), app);
-	gtk_box_append(GTK_BOX(dr_box), dr_scale);
-	gtk_box_append(GTK_BOX(dr_box), app->dock_glass_r_lbl);
-	gtk_box_append(GTK_BOX(dk_card),
-		make_setting_row(TR("玻璃圆角", "Glass Radius"), NULL, dr_box));
+	/* --------------------------------------------------------- Media page */
+	GtkWidget *md_page = NULL;
+	GtkWidget *md_scroll = stg_scroll_page_new(&md_page);
+	{
+		GtkWidget *grp = stg_group_new(TR("播放器", "Player"),
+			TR("媒体面板的收起形态、歌词与快捷入口。", "Compact form, lyrics and quick entry for the media panel."));
+		GtkWidget *compact_sw = stg_make_switch(app->island_compact_controls,
+			G_CALLBACK(on_island_compact_toggled), app);
+		app->home_compact_sw_b = compact_sw;
+		gtk_box_append(GTK_BOX(grp),
+			stg_make_row("󰎈", TR("收起时显示播放控制", "Compact media controls"),
+				TR("收起态胶囊显示上一首 / 播放 / 下一首", "Show previous / play / next in the collapsed pill"),
+				compact_sw));
+		GtkWidget *lyrics_sw = stg_make_switch(app->media_lyrics_enabled,
+			G_CALLBACK(on_media_lyrics_toggled), app);
+		gtk_box_append(GTK_BOX(grp),
+			stg_make_row("󰨖", TR("媒体歌词", "Media lyrics"),
+				TR("网易云 / LRCLIB 同步歌词；关闭后刷新为频谱", "NetEase / LRCLIB synced lyrics; spectrum when off"),
+				lyrics_sw));
+		gtk_box_append(GTK_BOX(md_page), grp);
+	}
+	{
+		GtkWidget *grp = stg_group_new(TR("快捷入口", "Quick entry"), NULL);
+		gtk_box_append(GTK_BOX(grp),
+			stg_make_link_row("󰎈", TR("打开媒体面板", "Open media panel"),
+				TR("封面、进度、频谱与三列音量表", "Cover, seek, spectrum and three-column meters"),
+				G_CALLBACK(on_stg_open_media_clicked), app));
+		gtk_box_append(GTK_BOX(md_page), grp);
+	}
+	gtk_stack_add_named(GTK_STACK(stk), md_scroll, "media");
 
-	GtkWidget *da_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-	GtkWidget *da_scale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0.06, 0.85, 0.02);
-	gtk_widget_set_size_request(da_scale, 130, -1);
-	gtk_scale_set_draw_value(GTK_SCALE(da_scale), FALSE);
-	gtk_range_set_value(GTK_RANGE(da_scale), app->dock_glass_alpha);
-	char dabuf[16];
-	snprintf(dabuf, sizeof(dabuf), "%.0f%%", app->dock_glass_alpha * 100.0);
-	app->dock_glass_a_lbl = gtk_label_new(dabuf);
-	gtk_widget_add_css_class(app->dock_glass_a_lbl, "di-subtitle");
-	gtk_widget_set_size_request(app->dock_glass_a_lbl, 38, -1);
-	g_signal_connect(da_scale, "value-changed", G_CALLBACK(on_dock_glass_alpha_changed), app);
-	gtk_box_append(GTK_BOX(da_box), da_scale);
-	gtk_box_append(GTK_BOX(da_box), app->dock_glass_a_lbl);
-	gtk_box_append(GTK_BOX(dk_card),
-		make_setting_row(TR("玻璃透明度", "Glass Opacity"), NULL, da_box));
+	/* -------------------------------------------------------- Panels page */
+	GtkWidget *pn_page = NULL;
+	GtkWidget *pn_scroll = stg_scroll_page_new(&pn_page);
+	{
+		GtkWidget *grp = stg_group_new(TR("连接", "Connections"),
+			TR("Wi-Fi 与蓝牙面板；顶部芯片与这里打开的是同一个面板。",
+			   "Wi-Fi and Bluetooth panels; the top chips open the same panel."));
+		gtk_box_append(GTK_BOX(grp),
+			stg_make_link_row("󰤨", "Wi-Fi",
+				TR("查看网络列表、当前连接与信号强度", "Networks, current link and signal strength"),
+				G_CALLBACK(on_stg_open_wifi_clicked), app));
+		gtk_box_append(GTK_BOX(grp),
+			stg_make_link_row("󰂯", TR("蓝牙", "Bluetooth"),
+				TR("扫描、配对并连接蓝牙设备", "Scan, pair and connect Bluetooth devices"),
+				G_CALLBACK(on_stg_open_bt_clicked), app));
+		gtk_box_append(GTK_BOX(pn_page), grp);
+	}
+	{
+		GtkWidget *grp = stg_group_new(TR("桌面", "Desktop"), NULL);
+		gtk_box_append(GTK_BOX(grp),
+			stg_make_link_row("󰸉", TR("壁纸库", "Wallpaper library"),
+				TR("浏览并更换桌面壁纸", "Browse and change desktop wallpapers"),
+				G_CALLBACK(on_hub_wallpaper_clicked), app));
+		gtk_box_append(GTK_BOX(pn_page), grp);
+	}
+	gtk_stack_add_named(GTK_STACK(stk), pn_scroll, "panels");
 
-	GtkWidget *db_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-	GtkWidget *db_scale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0.0, 1.0, 0.02);
-	gtk_widget_set_size_request(db_scale, 130, -1);
-	gtk_scale_set_draw_value(GTK_SCALE(db_scale), FALSE);
-	gtk_range_set_value(GTK_RANGE(db_scale), app->dock_glass_blur);
-	char dbbuf[16];
-	snprintf(dbbuf, sizeof(dbbuf), "%.0f%%", app->dock_glass_blur * 100.0);
-	app->dock_glass_b_lbl = gtk_label_new(dbbuf);
-	gtk_widget_add_css_class(app->dock_glass_b_lbl, "di-subtitle");
-	gtk_widget_set_size_request(app->dock_glass_b_lbl, 38, -1);
-	g_signal_connect(db_scale, "value-changed", G_CALLBACK(on_dock_glass_blur_changed), app);
-	gtk_box_append(GTK_BOX(db_box), db_scale);
-	gtk_box_append(GTK_BOX(db_box), app->dock_glass_b_lbl);
-	gtk_box_append(GTK_BOX(dk_card),
-		make_setting_row(TR("玻璃模糊度", "Glass Blur"), NULL, db_box));
+	/* ------------------------------------------------------- Display page */
+	GtkWidget *dp_page = NULL;
+	GtkWidget *dp_scroll = stg_scroll_page_new(&dp_page);
+	{
+		GtkWidget *grp = stg_group_new(TR("显示器", "Display"),
+			TR("分辨率与刷新率来自显示器的真实模式；点击应用后立即切换。",
+			   "Resolution and refresh rate come from the monitor's real modes; Apply switches immediately."));
+		GtkWidget *card = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 14);
+		gtk_widget_add_css_class(card, "stg-hero");
+		gtk_widget_set_hexpand(card, TRUE);
 
-	app->dock_pin_cnt_lbl = gtk_label_new("0");
-	gtk_widget_add_css_class(app->dock_pin_cnt_lbl, "di-subtitle");
-	dock_update_pin_cnt_label(app);
-	gtk_box_append(GTK_BOX(dk_card),
-		make_setting_row(TR("已固定应用", "Pinned Apps"), NULL, app->dock_pin_cnt_lbl));
+		app->disp_preview_area = gtk_drawing_area_new();
+		gtk_widget_set_size_request(app->disp_preview_area, 188, 148);
+		gtk_widget_set_valign(app->disp_preview_area, GTK_ALIGN_CENTER);
+		gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(app->disp_preview_area),
+			on_disp_preview_draw, app, NULL);
+		gtk_box_append(GTK_BOX(card), app->disp_preview_area);
 
-	GtkWidget *reset_pins_btn = gtk_button_new_with_label(TR("重置默认固定应用", "Reset Default Pins"));
-	gtk_widget_add_css_class(reset_pins_btn, "di-chip");
-	g_signal_connect(reset_pins_btn, "clicked", G_CALLBACK(on_dock_reset_pins_clicked), app);
-	gtk_box_append(GTK_BOX(dk_card), reset_pins_btn);
+		GtkWidget *right = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+		gtk_widget_set_hexpand(right, TRUE);
+		gtk_widget_set_valign(right, GTK_ALIGN_CENTER);
 
-	gtk_box_append(GTK_BOX(dk_page), dk_card);
-	gtk_stack_add_named(GTK_STACK(stk), dk_page, "dock");
+		GtkWidget *res_lbl = gtk_label_new(TR("分辨率", "Resolution"));
+		gtk_widget_add_css_class(res_lbl, "stg-group-label");
+		gtk_widget_set_halign(res_lbl, GTK_ALIGN_START);
+		gtk_box_append(GTK_BOX(right), res_lbl);
 
-	/* --- Page 3: Upgraded Visual Display Settings (Style 2 preview + presets + Hz slider) --- */
-	GtkWidget *dp_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
-	GtkWidget *dp_hdr = gtk_label_new(TR("显示设置", "Display Settings"));
-	gtk_widget_set_halign(dp_hdr, GTK_ALIGN_START);
-	gtk_widget_add_css_class(dp_hdr, "di-title");
-	gtk_box_append(GTK_BOX(dp_page), dp_hdr);
+		app->disp_preset_grid = gtk_grid_new();
+		gtk_grid_set_row_spacing(GTK_GRID(app->disp_preset_grid), 8);
+		gtk_grid_set_column_spacing(GTK_GRID(app->disp_preset_grid), 8);
+		gtk_grid_set_column_homogeneous(GTK_GRID(app->disp_preset_grid), TRUE);
+		app->disp_built_src_count = -1;
+		GtkWidget *p_scroll = gtk_scrolled_window_new();
+		gtk_widget_add_css_class(p_scroll, "stg-scroll");
+		gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(p_scroll),
+			GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+		gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(p_scroll), 150);
+		gtk_widget_set_size_request(p_scroll, -1, 156);
+		gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(p_scroll),
+			app->disp_preset_grid);
+		gtk_box_append(GTK_BOX(right), p_scroll);
 
-	GtkWidget *dp_split = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 14);
-	gtk_widget_set_vexpand(dp_split, TRUE);
+		GtkWidget *hz_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+		GtkWidget *hz_lbl = gtk_label_new(TR("刷新率", "Refresh rate"));
+		gtk_widget_add_css_class(hz_lbl, "stg-row-detail");
+		gtk_widget_set_size_request(hz_lbl, 64, -1);
+		app->disp_hz_scale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 60.0, 240.0, 1.0);
+		gtk_widget_add_css_class(app->disp_hz_scale, "stg-scale");
+		gtk_widget_set_hexpand(app->disp_hz_scale, TRUE);
+		gtk_scale_set_draw_value(GTK_SCALE(app->disp_hz_scale), FALSE);
+		gtk_range_set_value(GTK_RANGE(app->disp_hz_scale),
+			(app->out_mhz > 0) ? (app->out_mhz / 1000.0) : 60.0);
+		g_signal_connect(app->disp_hz_scale, "value-changed",
+			G_CALLBACK(on_disp_hz_scale_changed), app);
+		char hzb[16];
+		snprintf(hzb, sizeof(hzb), "%d Hz",
+			(app->out_mhz > 0) ? (app->out_mhz / 1000) : 60);
+		app->disp_hz_lbl = gtk_label_new(hzb);
+		gtk_widget_add_css_class(app->disp_hz_lbl, "disp-preset-dim");
+		gtk_widget_set_size_request(app->disp_hz_lbl, 48, -1);
+		gtk_box_append(GTK_BOX(hz_row), hz_lbl);
+		gtk_box_append(GTK_BOX(hz_row), app->disp_hz_scale);
+		gtk_box_append(GTK_BOX(hz_row), app->disp_hz_lbl);
+		gtk_box_append(GTK_BOX(right), hz_row);
 
-	/* Left visual monitor preview */
-	app->disp_preview_area = gtk_drawing_area_new();
-	gtk_widget_set_size_request(app->disp_preview_area, 188, 148);
-	gtk_widget_set_valign(app->disp_preview_area, GTK_ALIGN_CENTER);
-	gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(app->disp_preview_area), on_disp_preview_draw, app, NULL);
-	gtk_box_append(GTK_BOX(dp_split), app->disp_preview_area);
+		/* Hidden spin buttons stay in sync with the preset grid and the
+		 * refresh slider; the Apply callback drives the compositor IPC. */
+		app->menu_w_spin = gtk_spin_button_new_with_range(DISP_MIN_W, DISP_MAX_W, 10);
+		app->menu_h_spin = gtk_spin_button_new_with_range(DISP_MIN_H, DISP_MAX_H, 10);
+		app->menu_hz_spin = gtk_spin_button_new_with_range(DISP_MIN_HZ, DISP_MAX_HZ, 1);
+		gtk_spin_button_set_value(GTK_SPIN_BUTTON(app->menu_w_spin),
+			(app->out_w > 0) ? app->out_w : 1920);
+		gtk_spin_button_set_value(GTK_SPIN_BUTTON(app->menu_h_spin),
+			(app->out_h > 0) ? app->out_h : 1200);
+		gtk_spin_button_set_value(GTK_SPIN_BUTTON(app->menu_hz_spin),
+			(app->out_mhz > 0) ? (app->out_mhz / 1000) : 60);
+		gtk_widget_set_visible(app->menu_w_spin, FALSE);
+		gtk_widget_set_visible(app->menu_h_spin, FALSE);
+		gtk_widget_set_visible(app->menu_hz_spin, FALSE);
+		gtk_box_append(GTK_BOX(right), app->menu_w_spin);
+		gtk_box_append(GTK_BOX(right), app->menu_h_spin);
+		gtk_box_append(GTK_BOX(right), app->menu_hz_spin);
 
-	/* Right dynamic 2-column resolution grid (populated from real EDID modes!) */
-	GtkWidget *dp_right = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
-	gtk_widget_set_hexpand(dp_right, TRUE);
-	app->disp_preset_grid = gtk_grid_new();
-	gtk_grid_set_row_spacing(GTK_GRID(app->disp_preset_grid), 8);
-	gtk_grid_set_column_spacing(GTK_GRID(app->disp_preset_grid), 8);
-	gtk_grid_set_column_homogeneous(GTK_GRID(app->disp_preset_grid), TRUE);
-	app->disp_built_src_count = -1;
+		GtkWidget *apply_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+		gtk_widget_set_margin_top(apply_row, 2);
+		char cur_buf[128];
+		snprintf(cur_buf, sizeof(cur_buf), "%s %d × %d @ %dHz",
+			TR("当前：", "Current:"),
+			(app->out_w > 0) ? app->out_w : 1920,
+			(app->out_h > 0) ? app->out_h : 1200,
+			(app->out_mhz > 0) ? (int)lround((double)app->out_mhz / 1000.0) : 60);
+		app->disp_cur_lbl = gtk_label_new(cur_buf);
+		gtk_widget_add_css_class(app->disp_cur_lbl, "stg-row-detail");
+		gtk_widget_set_hexpand(app->disp_cur_lbl, TRUE);
+		gtk_widget_set_halign(app->disp_cur_lbl, GTK_ALIGN_START);
+		gtk_label_set_ellipsize(GTK_LABEL(app->disp_cur_lbl), PANGO_ELLIPSIZE_END);
+		GtkWidget *apply_btn = gtk_button_new_with_label(TR("应用", "Apply"));
+		gtk_widget_add_css_class(apply_btn, "conn-btn-primary");
+		gtk_widget_set_focus_on_click(apply_btn, FALSE);
+		gtk_widget_set_cursor_from_name(apply_btn, "pointer");
+		gtk_widget_set_size_request(apply_btn, 96, -1);
+		g_signal_connect(apply_btn, "clicked", G_CALLBACK(on_disp_apply_clicked), app);
+		gtk_box_append(GTK_BOX(apply_row), app->disp_cur_lbl);
+		gtk_box_append(GTK_BOX(apply_row), apply_btn);
+		gtk_box_append(GTK_BOX(right), apply_row);
 
-	GtkWidget *p_scroll = gtk_scrolled_window_new();
-	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(p_scroll),
-		GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-	gtk_widget_set_vexpand(p_scroll, TRUE);
-	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(p_scroll), app->disp_preset_grid);
-	gtk_box_append(GTK_BOX(dp_right), p_scroll);
+		gtk_box_append(GTK_BOX(card), right);
+		gtk_box_append(GTK_BOX(grp), card);
+		gtk_box_append(GTK_BOX(dp_page), grp);
+		sync_disp_preset_ui(app);
+	}
+	gtk_stack_add_named(GTK_STACK(stk), dp_scroll, "display");
 
-	/* Refresh rate slider */
-	GtkWidget *hz_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-	app->disp_hz_scale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 60.0, 240.0, 1.0);
-	gtk_widget_set_hexpand(app->disp_hz_scale, TRUE);
-	gtk_scale_set_draw_value(GTK_SCALE(app->disp_hz_scale), FALSE);
-	gtk_range_set_value(GTK_RANGE(app->disp_hz_scale), (app->out_mhz > 0) ? (app->out_mhz / 1000.0) : 60.0);
-	g_signal_connect(app->disp_hz_scale, "value-changed", G_CALLBACK(on_disp_hz_scale_changed), app);
-	char hzb[16];
-	snprintf(hzb, sizeof(hzb), "%d Hz", (app->out_mhz > 0) ? (app->out_mhz / 1000) : 60);
-	app->disp_hz_lbl = gtk_label_new(hzb);
-	gtk_widget_add_css_class(app->disp_hz_lbl, "disp-preset-dim");
-	gtk_widget_set_size_request(app->disp_hz_lbl, 52, -1);
-	gtk_box_append(GTK_BOX(hz_row), app->disp_hz_scale);
-	gtk_box_append(GTK_BOX(hz_row), app->disp_hz_lbl);
-	gtk_box_append(GTK_BOX(dp_right), hz_row);
+	/* --------------------------------------------------------- About page */
+	GtkWidget *ab_page = NULL;
+	GtkWidget *ab_scroll = stg_scroll_page_new(&ab_page);
+	{
+		GtkWidget *grp = stg_group_new(TR("系统信息", "System"),
+			TR("Kasumi Desktop 与当前硬件/系统状态。", "Kasumi Desktop and the current system / hardware state."));
+		GtkWidget *hero = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 14);
+		gtk_widget_add_css_class(hero, "stg-hero");
+		gtk_widget_set_hexpand(hero, TRUE);
+		GtkWidget *logo = make_vector_icon(app, NULL, NULL, 40, ICON_ARCH);
+		gtk_widget_set_valign(logo, GTK_ALIGN_CENTER);
+		GtkWidget *htxt = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+		gtk_widget_set_valign(htxt, GTK_ALIGN_CENTER);
+		GtkWidget *aname = gtk_label_new("Kasumi Desktop");
+		gtk_widget_add_css_class(aname, "stg-hero-title");
+		gtk_widget_set_halign(aname, GTK_ALIGN_START);
+		char os_pretty[128];
+		about_read_os_pretty_name(os_pretty, sizeof(os_pretty));
+		char os_sub[192];
+		snprintf(os_sub, sizeof(os_sub), "%s · Wayland (wlroots)", os_pretty);
+		GtkWidget *asub = gtk_label_new(os_sub);
+		gtk_widget_add_css_class(asub, "stg-hero-sub");
+		gtk_widget_set_halign(asub, GTK_ALIGN_START);
+		gtk_widget_set_hexpand(htxt, TRUE);
+		gtk_box_append(GTK_BOX(htxt), aname);
+		gtk_box_append(GTK_BOX(htxt), asub);
+		GtkWidget *v100_badge = gtk_drawing_area_new();
+		gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(v100_badge), 124);
+		gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(v100_badge), 44);
+		gtk_widget_set_valign(v100_badge, GTK_ALIGN_CENTER);
+		gtk_widget_set_halign(v100_badge, GTK_ALIGN_END);
+		gtk_widget_set_tooltip_text(v100_badge, TR("Kasumi V100 · 点击重播像素扫光", "Kasumi V100 · Click to replay sweep"));
+		gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(v100_badge),
+			on_about_v100_badge_draw, app, NULL);
+		GtkEventController *v100_mot = gtk_event_controller_motion_new();
+		g_signal_connect(v100_mot, "enter", G_CALLBACK(on_about_v100_badge_enter), app);
+		gtk_widget_add_controller(v100_badge, v100_mot);
+		GtkGesture *v100_clk = gtk_gesture_click_new();
+		g_signal_connect(v100_clk, "pressed", G_CALLBACK(on_about_v100_badge_pressed), app);
+		gtk_widget_add_controller(v100_badge, GTK_EVENT_CONTROLLER(v100_clk));
+		app->about_v100_badge = v100_badge;
+		app->about_v100_sweep = 1.0;
+		gtk_box_append(GTK_BOX(hero), logo);
+		gtk_box_append(GTK_BOX(hero), htxt);
+		gtk_box_append(GTK_BOX(hero), v100_badge);
+		gtk_box_append(GTK_BOX(grp), hero);
 
-	/* Hidden-compatible spinbuttons synced with presets & slider */
-	app->menu_w_spin = gtk_spin_button_new_with_range(DISP_MIN_W, DISP_MAX_W, 10);
-	app->menu_h_spin = gtk_spin_button_new_with_range(DISP_MIN_H, DISP_MAX_H, 10);
-	app->menu_hz_spin = gtk_spin_button_new_with_range(DISP_MIN_HZ, DISP_MAX_HZ, 1);
-	gtk_spin_button_set_value(GTK_SPIN_BUTTON(app->menu_w_spin), (app->out_w > 0) ? app->out_w : 1920);
-	gtk_spin_button_set_value(GTK_SPIN_BUTTON(app->menu_h_spin), (app->out_h > 0) ? app->out_h : 1080);
-	gtk_spin_button_set_value(GTK_SPIN_BUTTON(app->menu_hz_spin), (app->out_mhz > 0) ? (app->out_mhz / 1000) : 60);
-	gtk_widget_set_visible(app->menu_w_spin, FALSE);
-	gtk_widget_set_visible(app->menu_h_spin, FALSE);
-	gtk_widget_set_visible(app->menu_hz_spin, FALSE);
-	gtk_box_append(GTK_BOX(dp_right), app->menu_w_spin);
-	gtk_box_append(GTK_BOX(dp_right), app->menu_h_spin);
-	gtk_box_append(GTK_BOX(dp_right), app->menu_hz_spin);
-
-	GtkWidget *apply_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-	char cur_buf[128];
-	snprintf(cur_buf, sizeof(cur_buf), "%s %d × %d @ %dHz",
-		TR("当前：", "Current:"),
-		(app->out_w > 0) ? app->out_w : 1920,
-		(app->out_h > 0) ? app->out_h : 1200,
-		(app->out_mhz > 0) ? (int)lround((double)app->out_mhz / 1000.0) : 60);
-	app->disp_cur_lbl = gtk_label_new(cur_buf);
-	gtk_widget_add_css_class(app->disp_cur_lbl, "di-subtitle");
-	gtk_widget_set_hexpand(app->disp_cur_lbl, TRUE);
-	gtk_widget_set_halign(app->disp_cur_lbl, GTK_ALIGN_START);
-	GtkWidget *apply_btn = gtk_button_new_with_label(TR("应用", "Apply"));
-	gtk_widget_add_css_class(apply_btn, "di-chip");
-	gtk_widget_add_css_class(apply_btn, "di-chip-active");
-	gtk_widget_set_size_request(apply_btn, 112, 34);
-	g_signal_connect(apply_btn, "clicked", G_CALLBACK(on_disp_apply_clicked), app);
-	gtk_box_append(GTK_BOX(apply_row), app->disp_cur_lbl);
-	gtk_box_append(GTK_BOX(apply_row), apply_btn);
-	gtk_box_append(GTK_BOX(dp_right), apply_row);
-
-	gtk_box_append(GTK_BOX(dp_split), dp_right);
-	gtk_box_append(GTK_BOX(dp_page), dp_split);
-	sync_disp_preset_ui(app);
-	gtk_stack_add_named(GTK_STACK(stk), dp_page, "display");
-
-	/* --- Page 4: About This PC --- */
-	GtkWidget *ab_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
-	GtkWidget *ab_hdr = gtk_label_new(TR("关于本机", "About"));
-	gtk_widget_set_halign(ab_hdr, GTK_ALIGN_START);
-	gtk_widget_add_css_class(ab_hdr, "di-title");
-	gtk_box_append(GTK_BOX(ab_page), ab_hdr);
-
-	GtkWidget *ab_hero = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 14);
-	gtk_widget_add_css_class(ab_hero, "di-tonal-card");
-	GtkWidget *ab_logo = make_vector_icon(app, NULL, NULL, 40, ICON_ARCH);
-	gtk_widget_set_valign(ab_logo, GTK_ALIGN_CENTER);
-	GtkWidget *ab_htxt = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
-	gtk_widget_set_valign(ab_htxt, GTK_ALIGN_CENTER);
-	GtkWidget *ab_name = gtk_label_new("Kasumi Desktop");
-	gtk_widget_set_halign(ab_name, GTK_ALIGN_START);
-	gtk_widget_add_css_class(ab_name, "di-row-title");
-	char os_pretty[128];
-	about_read_os_pretty_name(os_pretty, sizeof(os_pretty));
-	char os_sub[192];
-	snprintf(os_sub, sizeof(os_sub), "%s · Wayland (wlroots)", os_pretty);
-	GtkWidget *ab_sub = gtk_label_new(os_sub);
-	gtk_widget_set_halign(ab_sub, GTK_ALIGN_START);
-	gtk_widget_add_css_class(ab_sub, "di-subtitle");
-	gtk_box_append(GTK_BOX(ab_htxt), ab_name);
-	gtk_box_append(GTK_BOX(ab_htxt), ab_sub);
-	gtk_box_append(GTK_BOX(ab_hero), ab_logo);
-	gtk_box_append(GTK_BOX(ab_hero), ab_htxt);
-	gtk_box_append(GTK_BOX(ab_page), ab_hero);
-
-	GtkWidget *ab_card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
-	gtk_widget_add_css_class(ab_card, "di-tonal-card");
-	GtkWidget *v_host = NULL, *v_kernel = NULL, *v_cpu = NULL, *v_mem = NULL, *v_res = NULL, *v_up = NULL;
-	gtk_box_append(GTK_BOX(ab_card), make_about_kv_row(TR("主机名", "Host"), &v_host));
-	gtk_box_append(GTK_BOX(ab_card), make_about_kv_row(TR("内核版本", "Kernel"), &v_kernel));
-	gtk_box_append(GTK_BOX(ab_card), make_about_kv_row(TR("处理器", "CPU"), &v_cpu));
-	gtk_box_append(GTK_BOX(ab_card), make_about_kv_row(TR("内存", "Memory"), &v_mem));
-	gtk_box_append(GTK_BOX(ab_card), make_about_kv_row(TR("分辨率", "Display"), &v_res));
-	gtk_box_append(GTK_BOX(ab_card), make_about_kv_row(TR("运行时间", "Uptime"), &v_up));
-	g_object_set_data(G_OBJECT(ab_card), "about-host", v_host);
-	g_object_set_data(G_OBJECT(ab_card), "about-kernel", v_kernel);
-	g_object_set_data(G_OBJECT(ab_card), "about-cpu", v_cpu);
-	g_object_set_data(G_OBJECT(ab_card), "about-mem", v_mem);
-	g_object_set_data(G_OBJECT(ab_card), "about-res", v_res);
-	g_object_set_data(G_OBJECT(ab_card), "about-uptime", v_up);
-	g_object_set_data(G_OBJECT(stk), "about-card", ab_card);
-	about_refresh_labels(app, ab_card);
-	gtk_box_append(GTK_BOX(ab_page), ab_card);
-	gtk_stack_add_named(GTK_STACK(stk), ab_page, "about");
+		GtkWidget *ab_card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+		gtk_widget_add_css_class(ab_card, "stg-kv-card");
+		gtk_widget_set_hexpand(ab_card, TRUE);
+		GtkWidget *v_host = NULL, *v_kernel = NULL, *v_cpu = NULL;
+		GtkWidget *v_mem = NULL, *v_res = NULL, *v_up = NULL;
+		gtk_box_append(GTK_BOX(ab_card), make_stg_kv_row(TR("主机名", "Host"), &v_host));
+		gtk_box_append(GTK_BOX(ab_card), make_stg_kv_row(TR("内核版本", "Kernel"), &v_kernel));
+		gtk_box_append(GTK_BOX(ab_card), make_stg_kv_row(TR("处理器", "CPU"), &v_cpu));
+		gtk_box_append(GTK_BOX(ab_card), make_stg_kv_row(TR("内存", "Memory"), &v_mem));
+		gtk_box_append(GTK_BOX(ab_card), make_stg_kv_row(TR("分辨率", "Display"), &v_res));
+		gtk_box_append(GTK_BOX(ab_card), make_stg_kv_row(TR("运行时间", "Uptime"), &v_up));
+		g_object_set_data(G_OBJECT(ab_card), "about-host", v_host);
+		g_object_set_data(G_OBJECT(ab_card), "about-kernel", v_kernel);
+		g_object_set_data(G_OBJECT(ab_card), "about-cpu", v_cpu);
+		g_object_set_data(G_OBJECT(ab_card), "about-mem", v_mem);
+		g_object_set_data(G_OBJECT(ab_card), "about-res", v_res);
+		g_object_set_data(G_OBJECT(ab_card), "about-uptime", v_up);
+		app->home_about_card = ab_card;
+		about_refresh_labels(app, ab_card);
+		gtk_box_append(GTK_BOX(grp), ab_card);
+		gtk_box_append(GTK_BOX(ab_page), grp);
+	}
+	gtk_stack_add_named(GTK_STACK(stk), ab_scroll, "about");
 
 	gtk_stack_set_visible_child_name(GTK_STACK(stk), "appearance");
-
-	gtk_box_append(GTK_BOX(root), nav);
-	gtk_box_append(GTK_BOX(root), stk);
+	gtk_box_append(GTK_BOX(content), stk);
+	gtk_box_append(GTK_BOX(root), content);
 	return root;
 }
 
@@ -10303,20 +12199,6 @@ static void on_draw_tab_drag_begin(GtkGestureDrag *g, double x, double y, gpoint
 	app->draw_tab_dragging = true;
 	sync_draw_widgets(app);
 	if (app->draw_win) gtk_widget_queue_draw(app->draw_win);
-	if (app->dock_drw_fade) gtk_widget_queue_draw(app->dock_drw_fade);
-	if (app->dock_drawer_card) {
-		if (app->dock_style == 1) {
-			static const double glass_rgb[3] = {0.075, 0.105, 0.148};
-			double bg_a = app->bar_glass ? 0.80 : 0.64;
-			tiny_morph_bin_set_bg(app->dock_drawer_card, glass_rgb,
-				(app->dock_drawer_open ? bg_a : bg_a * app->dd_alpha));
-		} else {
-			tiny_morph_bin_set_bg(app->dock_drawer_card, app->m3.surface,
-				app->dock_drawer_open ? 1.0 : app->dd_alpha);
-		}
-		tiny_morph_bin_invalidate_cache(app->dock_drawer_card, false);
-		gtk_widget_queue_draw(app->dock_drawer_card);
-	}
 }
 
 static void on_draw_tab_drag_update(GtkGestureDrag *g, double ox, double oy, gpointer d) {
@@ -10345,20 +12227,6 @@ static void on_draw_tab_drag_end(GtkGestureDrag *g, double ox, double oy, gpoint
 	app->draw_tab_dragging = false;
 	sync_draw_widgets(app);
 	if (app->draw_win) gtk_widget_queue_draw(app->draw_win);
-	if (app->dock_drw_fade) gtk_widget_queue_draw(app->dock_drw_fade);
-	if (app->dock_drawer_card) {
-		if (app->dock_style == 1) {
-			static const double glass_rgb[3] = {0.075, 0.105, 0.148};
-			double bg_a = app->bar_glass ? 0.80 : 0.64;
-			tiny_morph_bin_set_bg(app->dock_drawer_card, glass_rgb,
-				(app->dock_drawer_open ? bg_a : bg_a * app->dd_alpha));
-		} else {
-			tiny_morph_bin_set_bg(app->dock_drawer_card, app->m3.surface,
-				app->dock_drawer_open ? 1.0 : app->dd_alpha);
-		}
-		tiny_morph_bin_invalidate_cache(app->dock_drawer_card, false);
-		gtk_widget_queue_draw(app->dock_drawer_card);
-	}
 }
 
 static void on_draw_toggle_clicked(GtkButton *btn, gpointer user_data) {
@@ -10847,7 +12715,7 @@ static GtkWidget *build_draw_card(struct bar_app *app) {
 	gtk_widget_add_css_class(sz_b, "di-icon-btn");
 	gtk_button_set_child(GTK_BUTTON(sz_b), make_vector_icon(app, NULL, SVG_PEN, 15, ICON_ON_SURFACE));
 	g_signal_connect(sz_b, "clicked", G_CALLBACK(on_draw_toggle_size_pop), app);
-	GtkWidget *era_b = gtk_button_new_with_label("⌫");
+	GtkWidget *era_b = gtk_button_new_with_label("󰁮");
 	gtk_widget_add_css_class(era_b, "di-icon-btn");
 	g_signal_connect(era_b, "clicked", G_CALLBACK(on_draw_eraser_toggle), app);
 	GtkWidget *col_pop_b = gtk_button_new();
@@ -10858,7 +12726,7 @@ static GtkWidget *build_draw_card(struct bar_app *app) {
 		on_draw_color_dot_draw, app, NULL);
 	gtk_button_set_child(GTK_BUTTON(col_pop_b), app->draw_color_dot);
 	g_signal_connect(col_pop_b, "clicked", G_CALLBACK(on_draw_toggle_color_pop), app);
-	GtkWidget *clr_b = gtk_button_new_with_label("✕");
+	GtkWidget *clr_b = gtk_button_new_with_label("󰅖");
 	gtk_widget_add_css_class(clr_b, "di-icon-btn");
 	g_signal_connect(clr_b, "clicked", G_CALLBACK(on_draw_clear), app);
 
@@ -10933,7 +12801,7 @@ static GtkWidget *build_desktop_menu_card(struct bar_app *app) {
 	gtk_stack_set_vhomogeneous(GTK_STACK(app->menu_stack), FALSE);
 	gtk_stack_set_transition_type(GTK_STACK(app->menu_stack),
 		GTK_STACK_TRANSITION_TYPE_SLIDE_LEFT_RIGHT);
-	gtk_stack_set_transition_duration(GTK_STACK(app->menu_stack), 100);
+	gtk_stack_set_transition_duration(GTK_STACK(app->menu_stack), 200);
 
 	/* Main Win11-style streamlined context list */
 	GtkWidget *main_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
@@ -11142,6 +13010,7 @@ static GtkWidget *build_hotkeys_card(struct bar_app *app) {
 		{ "Super + Q", "Super + Q", "关闭当前聚焦窗口", "Close Focused Window" },
 		{ "Super + ← / → / ↑ / ↓", "Super + ← / → / ↑ / ↓", "按方向切换聚焦窗口（2D 空间导航）", "Focus Window in Direction (2D)" },
 		{ "Super + Shift + 方向键", "Super + Shift + Arrows", "左右移列 / 同列上下调整顺序", "Move Column / Reorder in Stack" },
+		{ "Super + Ctrl + ← / →", "Super + Ctrl + ← / →", "与左/右侧窗口交换位置", "Swap Window Left / Right" },
 		{ "Super + [ / ]", "Super + [ / ]", "并入左/右侧列堆叠或拆出独立列", "Consume / Expel Window Column" },
 		{ "Super + 鼠标左键拖动", "Super + Left Drag", "拖拽窗口合并堆叠 / 拆列（蓝框预览）", "Drag Window to Stack / Split" },
 		{ "Super + T", "Super + T", "在右侧新开终端", "Open a Terminal" },
@@ -11149,8 +13018,8 @@ static GtkWidget *build_hotkeys_card(struct bar_app *app) {
 		{ "Super + S / Shift + S", "Super + S / Shift + S", "切换横纵分屏 / 自动嵌套分屏开关", "Toggle Split Dir / Auto Grid Split" },
 		{ "Super + Shift + - / +", "Super + Shift + - / +", "调整当前分屏比例", "Adjust Split Ratio" },
 		{ "Super + W", "Super + W", "百叶窗展开 / 恢复窗口排列", "Toggle Side Window Stack" },
-		{ "Super + 1 .. 9", "Super + 1 .. 9", "切换工作区", "Switch Workspace" },
-		{ "Super + Shift + 1 .. 9", "Super + Shift + 1 .. 9", "移动窗口到指定工作区", "Move Window to Workspace" },
+		{ "Super + PgUp / PgDn", "Super + PgUp / PgDn", "切换上/下一个工作区", "Switch Prev / Next Workspace" },
+		{ "Super + Shift + PgUp / PgDn", "Super + Shift + PgUp / PgDn", "移动窗口到上/下一个工作区", "Move Window to Prev / Next Workspace" },
 		{ "Super + R / Shift + R", "Super + R / Shift + R", "切换预设列宽 / 弹出独立列", "Cycle Preset Width / Reset Column" },
 		{ "Super + - / +", "Super + - / +", "微调列宽", "Adjust Column Width" },
 		{ "Super + F / Shift + F", "Super + F / Shift + F", "最大化列 / 全屏切换", "Maximize Column / Fullscreen" },
@@ -11188,6 +13057,62 @@ static GtkWidget *build_hotkeys_card(struct bar_app *app) {
  *   5. Desktop Widgets + Grid Editor (drag, snap, persist)
  * ============================================================================ */
 
+/* Reference-aligned notification card styles (notifications, inline reply).
+ * Kept in one place so the shared theme CSS above stays untouched. The
+ * outer island card already paints the dark rounded surface + border, so the
+ * notify page itself is transparent and only lays out grayscale content. */
+static void append_ref_card_css(GString *css, const struct bar_app *app,
+		const struct m3_palette *m) {
+	(void)app;
+	(void)m;
+	g_string_append(css,
+		".ref-notify-page { padding: 14px 22px 8px 22px; background: transparent; }\n"
+		".ref-notify-icon-tile { min-width: 44px; min-height: 44px; padding: 0; border-radius: 12px; "
+		"background-color: rgba(255,255,255,0.06); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.10); }\n"
+		".ref-notify-app { font-size: 10px; font-weight: 700; letter-spacing: 1.1px; line-height: 13px; "
+		"color: rgba(255,255,255,0.56); }\n"
+		".ref-notify-time { font-size: 9.5px; font-weight: 600; letter-spacing: 0.3px; line-height: 13px; "
+		"color: rgba(255,255,255,0.50); }\n"
+		".ref-notify-title { font-size: 17px; font-weight: 700; line-height: 19px; "
+		"color: rgba(250,250,250,0.98); }\n"
+		".ref-notify-body { font-size: 11px; font-weight: 400; line-height: 14px; "
+		"color: rgba(255,255,255,0.58); }\n"
+		".ref-notify-actions { margin-top: 1px; }\n"
+		".ref-notify-reply { margin-top: 4px; }\n"
+		".ref-notify-progress { margin-top: 3px; min-height: 2px; }\n"
+		"button.ref-notify-chip { background-image: none; background-color: rgba(255,255,255,0.08); "
+		"border: none; border-radius: 8px; padding: 2px 9px; min-height: 16px; box-shadow: none; "
+		"outline: none; color: rgba(255,255,255,0.84); font-size: 10.5px; font-weight: 600; "
+		"transition: background-color 140ms ease; }\n"
+		"button.ref-notify-chip:hover { background-color: rgba(255,255,255,0.15); }\n"
+		"button.ref-notify-chip:active { background-color: rgba(255,255,255,0.22); }\n"
+		"button.ref-notify-chip label { color: rgba(255,255,255,0.84); font-size: 10.5px; "
+		"font-weight: 600; line-height: 13px; }\n"
+		"button.ref-notify-close { background-image: none; background-color: transparent; border: none; "
+		"border-radius: 9999px; min-width: 18px; min-height: 18px; padding: 0; box-shadow: none; "
+		"outline: none; color: rgba(255,255,255,0.48); font-size: 11px; font-weight: 600; "
+		"transition: background-color 140ms ease, color 140ms ease; }\n"
+		"button.ref-notify-close:hover { background-color: rgba(255,255,255,0.10); "
+		"color: rgba(255,255,255,0.88); }\n"
+		"button.ref-notify-close label { color: inherit; font-size: 11px; line-height: 12px; }\n"
+		"entry.ref-notify-entry { background-image: none; background-color: rgba(255,255,255,0.08); "
+		"border: 1px solid rgba(255,255,255,0.10); border-radius: 11px; padding: 0 12px; "
+		"min-height: 30px; color: rgba(248,248,248,0.98); caret-color: rgba(250,250,250,0.96); "
+		"font-size: 12px; box-shadow: none; outline: none; }\n"
+		"entry.ref-notify-entry:focus { border-color: rgba(255,255,255,0.30); "
+		"background-color: rgba(255,255,255,0.10); }\n"
+		"entry.ref-notify-entry placeholder { color: rgba(255,255,255,0.38); }\n"
+		"entry.ref-notify-entry selection { background-color: rgba(255,255,255,0.24); color: #ffffff; }\n"
+		"button.ref-notify-send { background-image: none; background-color: rgba(246,246,246,0.96); "
+		"border: none; border-radius: 11px; padding: 0 14px; min-height: 32px; box-shadow: none; "
+		"outline: none; color: #141414; font-size: 11px; font-weight: 700; "
+		"transition: background-color 140ms ease; }\n"
+		"button.ref-notify-send:hover { background-color: #ffffff; }\n"
+		"button.ref-notify-send:active { background-color: rgba(218,218,218,0.96); }\n"
+		"button.ref-notify-send label { color: #141414; font-size: 11px; font-weight: 700; }\n"
+	);
+}
+
 static void append_v2_theme_css(GString *css, const struct bar_app *app, const struct m3_palette *m) {
 	bool lt = app->is_light_theme;
 	char pri[32], onpri[32], surf[32], sc[32], sch[32], ons[32], onsv[32];
@@ -11209,21 +13134,10 @@ static void append_v2_theme_css(GString *css, const struct bar_app *app, const s
 		(int)lround(m->on_surface_variant[0]*255), (int)lround(m->on_surface_variant[1]*255),
 		(int)lround(m->on_surface_variant[2]*255));
 
-	/* macOS Liquid Glass Dock: clean uniform smoked frosted glass (no white top glow) */
-	double dga = clamp_d(app->dock_glass_alpha, 0.06, 0.88);
-	int dgr = clamp_int(app->dock_glass_radius, 0, 28);
-	char glass_bg_buf[128];
-	snprintf(glass_bg_buf, sizeof(glass_bg_buf),
-		"rgba(18,24,34,%.2f)",
-		clamp_d(dga * 1.15, 0.12, 0.72));
-	const char *glass_bdr = "rgba(255,255,255,0.22)";
-	/* Style 1 (Notch) & Style 2 (Segmented Capsules) ignore bar_glass settings (default bar only) */
-	char s2_bg_buf[64], s2_hover_buf[64], notch_bg_buf[64];
-	int s2_r = 13;
-	int notch_r = 9999;
-	snprintf(s2_bg_buf, sizeof(s2_bg_buf), "%s", lt ? "rgba(246,247,251,0.94)" : "rgba(24,25,28,0.92)");
-	snprintf(s2_hover_buf, sizeof(s2_hover_buf), "%s", lt ? "#dce1eb" : "#2e3139");
-	snprintf(notch_bg_buf, sizeof(notch_bg_buf), "%s", lt ? "#f4f5f8" : "#111318");
+	char notch_bg_buf[64];
+	int notch_r = 20;
+	/* The island capsule renderer is white-on-black in both theme modes. */
+	snprintf(notch_bg_buf, sizeof(notch_bg_buf), "%s", "#111111");
 	const char *card_bdr = lt ? "rgba(0,0,0,0.10)" : "rgba(255,255,255,0.09)";
 	const char *w_bg = lt ? "rgba(255,255,255,0.76)" : "rgba(18,22,30,0.72)";
 	const char *w_bdr = lt ? "rgba(255,255,255,0.85)" : "rgba(255,255,255,0.16)";
@@ -11231,23 +13145,6 @@ static void append_v2_theme_css(GString *css, const struct bar_app *app, const s
 	const char *notch_fg = lt ? "#181a20" : "#f2f4f8";
 
 	g_string_append_printf(css,
-		/* 1. macOS Liquid Glass Dock (clean smoked frosted capsule, no top white haze) */
-		".dock-shell.dock-shell-glass { "
-		"background-image: none; "
-		"background-color: %s; "
-		"border: 1px solid rgba(255,255,255,0.20); "
-		"border-radius: %dpx; "
-		"box-shadow: 0 10px 28px rgba(0,0,0,0.40); "
-		"padding: 0 12px; }\n"
-		".dock-shell.dock-shell-glass .dock-sep { background-color: %s; min-width: 1px; min-height: 32px; margin: 0 7px; }\n"
-		".dock-shell.dock-shell-glass button.dock-drawer-btn:hover { background-color: rgba(255,255,255,0.16); }\n"
-		".dock-shell.dock-shell-glass button.dock-drawer-btn-open { background-color: rgba(255,255,255,0.24); }\n"
-		".dock-shell.dock-shell-glass .dock-ind-run { min-width: 5px; min-height: 4px; border-radius: 99px; background-color: rgba(255,255,255,0.62); }\n"
-		".dock-shell.dock-shell-glass .dock-ind-focus { min-width: 14px; min-height: 4px; border-radius: 99px; background-color: rgba(255,255,255,0.96); }\n"
-		".dock-drawer-glass { border: none; box-shadow: none; background: transparent; }\n"
-		".dock-drawer-glass .dock-drawer-handle { background-color: rgba(255,255,255,0.36); }\n"
-		".dock-drawer-glass button.dock-app-tile:hover { background-color: rgba(255,255,255,0.14); }\n"
-		".dock-drawer-glass .dock-app-lbl { color: rgba(244,247,252,0.95); text-shadow: 0 1px 2px rgba(0,0,0,0.35); }\n"
 		/* 2. Single Dynamic Island — Floating Capsule + Smooth Depth-Press & Lift */
 		"@keyframes notch-jelly { "
 		"  0%%   { transform: translateY(0px) scale(1.00); opacity: 1.00; } "
@@ -11256,34 +13153,22 @@ static void append_v2_theme_css(GString *css, const struct bar_app *app, const s
 		"  100%% { transform: translateY(0px) scale(1.00); opacity: 1.00; } "
 		"}\n"
 		"button.sb-notch-pill { "
-		"min-width: 124px; min-height: 28px; margin: 3px 0 0 0; padding: 0 18px; "
+		"min-width: 0; min-height: 0; margin: 8px 0 0 0; padding: 0; "
 		"background-image: none; background-color: %s; "
 		"border: none; box-shadow: none; outline: none; "
 		"border-radius: %dpx; "
 		"color: %s; font-family: 'JetBrainsMono Nerd Font', monospace; font-size: 13.5px; font-weight: 900; letter-spacing: 1.5px; "
 		"transition: background-color 200ms ease; }\n"
 		"button.sb-notch-pill label { color: %s; font-weight: 900; font-size: 13.5px; letter-spacing: 1.5px; }\n"
-		"button.sb-notch-pill:hover { min-width: 124px; background-image: none; background-color: %s; border: none; box-shadow: none; outline: none; }\n"
+		"button.sb-notch-pill:hover { background-image: none; background-color: %s; border: none; box-shadow: none; outline: none; }\n"
 		"button.sb-notch-pill.sb-notch-jelly { animation: notch-jelly 780ms cubic-bezier(0.16, 1.0, 0.30, 1.0); }\n"
-		/* 2b. Style-2 Floating Borderless Capsules + Micro-zoom Hover */
-		".sb-bar-s2 { background-color: transparent; border: none; box-shadow: none; padding: 0 6px; }\n"
-		".sb-bar-s2 .sb-lbl, .sb-bar-s2 .sb-num { color: %s; font-size: 14px; text-shadow: none; }\n"
-		".sb-bar-s2 button.sb-clock label { color: %s; font-size: 14.5px; font-weight: 700; text-shadow: none; }\n"
-		".sb-s2-pill { background-color: %s; border: none; border-radius: %dpx; padding: 0 13px; min-height: 30px; color: %s; box-shadow: none; transition: transform 180ms cubic-bezier(0.22, 1.0, 0.36, 1.0), background-color 140ms ease; }\n"
-		".sb-s2-group { background-color: %s; border: none; border-radius: %dpx; padding: 0 6px; min-height: 30px; box-shadow: none; transition: transform 180ms cubic-bezier(0.22, 1.0, 0.36, 1.0), background-color 140ms ease; }\n"
-		".sb-s2-group:hover { transform: scale(1.04); }\n"
-		".sb-s2-group button.sb-pill:hover { background-color: transparent; transform: scale(1.08); }\n"
-		"button.sb-s2-btn { background-image: none; background-color: %s; border: none; border-radius: %dpx; padding: 0 13px; min-height: 30px; color: %s; font-size: 13.5px; font-weight: 600; transition: transform 180ms cubic-bezier(0.22, 1.0, 0.36, 1.0), background-color 140ms ease; }\n"
-		"button.sb-s2-btn label { color: %s; text-shadow: none; }\n"
-		"button.sb-s2-btn:hover { background-image: none; background-color: %s; border: none; box-shadow: none; transform: scale(1.05); }\n"
-		"button.sb-s2-accent { background-image: none; background-color: %s; border: none; border-radius: %dpx; padding: 0 13px; min-height: 30px; color: %s; font-size: 13.5px; font-weight: 700; transition: transform 180ms cubic-bezier(0.22, 1.0, 0.36, 1.0); }\n"
-		"button.sb-s2-accent:hover { transform: scale(1.05); }\n"
-		"button.sb-s2-accent label, button.sb-s2-accent .sb-num { color: %s; text-shadow: none; }\n"
-		/* Single Hub Tabs */
-		".hub-tabs-bar { border-bottom: 1px solid %s; padding-bottom: 4px; }\n"
-		"button.hub-tab-btn { background-image: none; background-color: transparent; border: none; border-bottom: 2px solid transparent; border-radius: 10px 10px 0 0; padding: 6px 14px; color: %s; font-size: 12.5px; font-weight: 600; transition: background-color 140ms ease, color 140ms ease; }\n"
-		"button.hub-tab-btn:hover { background-color: %s; color: %s; }\n"
-		"button.hub-tab-active { color: %s; border-bottom: 2px solid %s; background-color: %s; }\n"
+		"button.sb-notch-pill.sb-notch-minimal { margin: 4px 0 0 0; border-radius: 14px; }\n"
+		/* Single Hub Tabs (OLED Monochrome Pill Style) */
+		".hub-tabs-bar { border-bottom: 1px solid rgba(255,255,255,0.06); padding-bottom: 8px; }\n"
+		"button.hub-tab-btn { background-image: none; background-color: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.06); border-radius: 999px; padding: 6px 13px; min-height: 30px; color: rgba(235,235,242,0.78); font-size: 12.5px; font-weight: 600; transition: background-color 160ms ease, color 160ms ease, transform 160ms ease; }\n"
+		"button.hub-tab-btn:hover { background-color: rgba(255,255,255,0.13); color: #ffffff; }\n"
+		"button.hub-tab-active { color: #0a0a0d; background-color: #f4f4f8; border-color: #f4f4f8; }\n"
+		"/* %s %s %s %s %s %s %s */\n"
 		/* 3. Radial WiFi / BT Hub */
 		"button.conn-pwr-btn { min-width: 34px; min-height: 34px; border-radius: 9999px; background-image: none; background-color: %s; color: %s; border: none; }\n"
 		"button.conn-pwr-btn:hover { opacity: 0.88; }\n"
@@ -11313,13 +13198,7 @@ static void append_v2_theme_css(GString *css, const struct bar_app *app, const s
 		"textview.widget-note-tv, textview.widget-note-tv text { background-color: transparent; color: %s; font-size: 13px; }\n"
 		".v2-muted { color: %s; }\n"
 		".v2-fg { color: %s; }\n",
-		glass_bg_buf, dgr, glass_bdr,
 		notch_bg_buf, notch_r, notch_fg, notch_fg, notch_bg_buf,
-		ons, ons,
-		s2_bg_buf, s2_r, ons,
-		s2_bg_buf, s2_r,
-		s2_bg_buf, s2_r, ons, ons, s2_hover_buf,
-		pri, s2_r, onpri, onpri,
 		card_bdr, onsv, pill_hover, ons, pri, pri, pill_hover,
 		pri, onpri, sc, card_bdr,
 		sc, card_bdr, ons, sch, pri, sch, ons, onsv,
@@ -11331,82 +13210,147 @@ static void append_v2_theme_css(GString *css, const struct bar_app *app, const s
 		pri, onpri,
 		ons, onsv, ons);
 
-	/* Style-2 Unified Symmetry: ALL outer capsules 30px tall & 9px radius, inner chips 24px & 6px radius */
+	/* Reference-style island chrome: floating top-right chips and the
+	 * transport row over the media panel. Deliberately greyscale. */
 	{
-		double seed_h = rgb_to_hue(app->seed_r, app->seed_g, app->seed_b);
-		double seed_sc = rgb_chroma_scale(app->seed_r, app->seed_g, app->seed_b);
-		double bt_rgb[3], vol_rgb[3];
-		if (lt) {
-			hsl_to_rgb(fmod(seed_h + 24.0, 360.0), 0.44 * seed_sc, 0.85, bt_rgb);
-			hsl_to_rgb(fmod(seed_h + 332.0, 360.0), 0.36 * seed_sc, 0.83, vol_rgb);
-		} else {
-			hsl_to_rgb(fmod(seed_h + 24.0, 360.0), 0.48 * seed_sc, 0.78, bt_rgb);
-			hsl_to_rgb(fmod(seed_h + 332.0, 360.0), 0.38 * seed_sc, 0.74, vol_rgb);
-		}
-		char bt_s[32], vol_s[32], pric_s[32], onpric_s[32];
-		rgb_css(bt_s, sizeof(bt_s), bt_rgb, 1.0);
-		rgb_css(vol_s, sizeof(vol_s), vol_rgb, 1.0);
-		rgb_css(pric_s, sizeof(pric_s), m->primary_container, 1.0);
-		rgb_css(onpric_s, sizeof(onpric_s), m->on_primary_container, 1.0);
-		const char *s2_bdr = lt ? "rgba(0,0,0,0.08)" : "rgba(255,255,255,0.08)";
-		const char *chip_wifi_bg = lt ? pric_s : pri;
-		const char *chip_wifi_fg = lt ? onpric_s : "#141619";
-		const char *chip_bt_bg   = bt_s;
-		const char *chip_bt_fg   = "#141619";
-		const char *chip_vol_bg  = vol_s;
-		const char *chip_vol_fg  = "#141619";
-		int outer_r = 13;
-		int chip_r = 9;
-
+		const char *chip_bg = lt ? "rgba(0,0,0,0.06)" : "rgba(255,255,255,0.08)";
+		const char *chip_hover = lt ? "rgba(0,0,0,0.14)" : "rgba(255,255,255,0.16)";
+		const char *chip_fg = lt ? "rgba(20,20,20,0.72)" : "rgba(240,240,240,0.72)";
+		const char *chip_fg_on = lt ? "#ffffff" : "#0b0b0b";
+		const char *chip_on = lt ? "#181818" : "#f2f2f2";
+		const char *transport_fg = lt ? "rgba(20,20,20,0.72)" : "rgba(240,240,240,0.76)";
+		const char *transport_hover = lt ? "rgba(0,0,0,0.07)" : "rgba(255,255,255,0.08)";
+		const char *transport_on = lt ? "#141414" : "#f6f6f6";
 		g_string_append_printf(css,
-			".sb-bar-s2 { background-color: transparent; background-image: none; padding: 0 10px; }\n"
-			".sb-bar-s2 button.sb-s2-sq { background-image: none; background-color: %s; border: 1px solid %s; border-radius: %dpx; min-width: 38px; min-height: 36px; padding: 0; margin: 0; box-shadow: none; transition: transform 160ms ease, background-color 140ms ease; }\n"
-			".sb-bar-s2 button.sb-s2-sq:hover { background-color: %s; transform: scale(1.06); }\n"
-			".sb-bar-s2 .sb-s2-pill, .sb-bar-s2 .sb-s2-group, .sb-bar-s2 button.sb-s2-btn { border: 1px solid %s; border-radius: %dpx; min-height: 36px; padding: 0 9px; }\n"
-			".sb-bar-s2 .sb-s2-group button.sb-pill { min-width: 30px; min-height: 30px; padding: 0; border-radius: %dpx; }\n"
-			".sb-bar-s2 .sb-s2-media { background-color: %s; border: 1px solid %s; border-radius: %dpx; padding: 0 14px 0 6px; min-height: 36px; transition: transform 160ms ease, background-color 140ms ease; }\n"
-			".sb-bar-s2 .sb-s2-media:hover { background-color: %s; transform: scale(1.03); }\n"
-			".sb-bar-s2 .sb-s2-media-cover-wrap { min-width: 28px; min-height: 28px; border-radius: 8px; padding: 0; margin: 0; }\n"
-			".sb-bar-s2 .sb-s2-media-cover { min-width: 28px; min-height: 28px; border-radius: 8px; }\n"
-			".sb-bar-s2 button.sb-s2-media-info { background-image: none; background-color: transparent; border: none; box-shadow: none; padding: 0; min-height: 30px; }\n"
-			".sb-bar-s2 .sb-s2-media-title { font-size: 12.5px; font-weight: 700; color: %s; line-height: 1.12; }\n"
-			".sb-bar-s2 .sb-s2-media-sub { font-size: 10.5px; font-weight: 500; color: %s; line-height: 1.10; }\n"
-			".sb-bar-s2 button.sb-s2-mctl { background-image: none; background-color: transparent; border: none; box-shadow: none; border-radius: 7px; min-width: 20px; min-height: 20px; padding: 0; color: %s; font-size: 11px; font-weight: 700; transition: background-color 140ms ease, transform 140ms ease; }\n"
-			".sb-bar-s2 button.sb-s2-mctl:hover { background-color: %s; transform: scale(1.10); }\n"
-			".sb-bar-s2 button.sb-s2-center { background-image: none; background-color: %s; border: 1px solid %s; border-radius: %dpx; padding: 0 18px; min-height: 36px; box-shadow: none; transition: transform 160ms ease, background-color 140ms ease; }\n"
-			".sb-bar-s2 button.sb-s2-center:hover { background-color: %s; transform: scale(1.03); }\n"
-			".sb-bar-s2 .sb-s2-time { font-family: 'JetBrainsMono Nerd Font', monospace; font-size: 13px; font-weight: 800; color: %s; letter-spacing: 0.4px; line-height: 1.10; }\n"
-			".sb-bar-s2 .sb-s2-date { font-size: 10.5px; font-weight: 500; color: %s; line-height: 1.08; }\n"
-			".sb-bar-s2 .sb-s2-weather { font-size: 13.5px; font-weight: 700; color: %s; padding-left: 14px; border-left: 1px solid %s; }\n"
-			".sb-bar-s2 .sb-s2-dock { background-color: %s; border: 1px solid %s; border-radius: %dpx; padding: 3px 6px 3px 4px; min-height: 30px; }\n"
-			".sb-bar-s2 button.sb-s2-chip-wifi { background-image: none; background-color: %s; border: none; border-radius: %dpx; padding: 0 12px; min-height: 30px; color: %s; font-size: 12.5px; font-weight: 700; box-shadow: none; transition: transform 150ms ease, opacity 140ms ease; }\n"
-			".sb-bar-s2 button.sb-s2-chip-wifi label, .sb-bar-s2 button.sb-s2-chip-wifi .sb-lbl { color: %s; font-size: 12.5px; font-weight: 700; text-shadow: none; }\n"
-			".sb-bar-s2 button.sb-s2-chip-wifi:hover { transform: scale(1.03); opacity: 0.92; }\n"
-			".sb-bar-s2 button.sb-s2-chip-bt { background-image: none; background-color: %s; border: none; border-radius: %dpx; padding: 0 12px; min-height: 30px; color: %s; font-size: 12.5px; font-weight: 700; box-shadow: none; transition: transform 150ms ease, opacity 140ms ease; }\n"
-			".sb-bar-s2 button.sb-s2-chip-bt label, .sb-bar-s2 button.sb-s2-chip-bt .sb-lbl { color: %s; font-size: 12.5px; font-weight: 700; text-shadow: none; }\n"
-			".sb-bar-s2 button.sb-s2-chip-bt:hover { transform: scale(1.03); opacity: 0.92; }\n"
-			".sb-bar-s2 button.sb-s2-chip-vol { background-image: none; background-color: %s; border: none; border-radius: %dpx; padding: 0 12px; min-height: 30px; color: %s; font-size: 12.5px; font-weight: 700; box-shadow: none; transition: transform 150ms ease, opacity 140ms ease; }\n"
-			".sb-bar-s2 button.sb-s2-chip-vol label, .sb-bar-s2 button.sb-s2-chip-vol .sb-num { color: %s; font-size: 12.5px; font-weight: 700; text-shadow: none; }\n"
-			".sb-bar-s2 button.sb-s2-chip-vol:hover { transform: scale(1.03); opacity: 0.92; }\n"
-			".sb-bar-s2 button.sb-s2-chip-bat { background-image: none; background-color: transparent; border: none; border-radius: %dpx; padding: 0 8px; min-height: 30px; box-shadow: none; }\n"
-			".sb-bar-s2 button.sb-s2-chip-bat label, .sb-bar-s2 button.sb-s2-chip-bat .sb-num { color: %s; font-size: 12.5px; font-weight: 800; text-shadow: none; }\n"
-			".sb-bar-s2 button.sb-s2-pwr { background-image: none; background-color: transparent; border: none; border-radius: %dpx; min-width: 30px; min-height: 30px; padding: 0 2px; box-shadow: none; transition: transform 150ms ease, background-color 140ms ease; }\n"
-			".sb-bar-s2 button.sb-s2-pwr:hover { background-color: %s; transform: scale(1.08); }\n",
-			s2_bg_buf, s2_bdr, outer_r,
-			s2_hover_buf,
-			s2_bdr, outer_r, chip_r,
-			s2_bg_buf, s2_bdr, outer_r,
-			s2_hover_buf,
-			ons, onsv, ons, pill_hover,
-			s2_bg_buf, s2_bdr, outer_r,
-			s2_hover_buf,
-			pri, onsv, ons, s2_bdr,
-			s2_bg_buf, s2_bdr, outer_r,
-			chip_wifi_bg, chip_r, chip_wifi_fg, chip_wifi_fg,
-			chip_bt_bg, chip_r, chip_bt_fg, chip_bt_fg,
-			chip_vol_bg, chip_r, chip_vol_fg, chip_vol_fg,
-			chip_r, pri,
-			chip_r, pill_hover);
+			".ref-chips { background-color: transparent; }\n"
+			"button.ref-chip { background-image: none; background-color: %s; border: none; border-radius: 9px; min-width: 28px; min-height: 24px; padding: 0; color: %s; font-family: 'JetBrainsMono Nerd Font', monospace; font-size: 13px; font-weight: 500; box-shadow: none; outline: none; transition: background-color 140ms ease, color 140ms ease; }\n"
+			"button.ref-chip:hover { background-color: %s; color: %s; }\n"
+			"button.ref-chip-active { background-color: %s; color: %s; }\n"
+			"button.ref-chip-active:hover { background-color: %s; color: %s; }\n"
+			"button.ref-chip-danger:hover { background-color: rgba(255,255,255,0.24); color: #ffffff; }\n"
+			"button.ref-transport-btn { background-image: none; background-color: transparent; border: none; border-radius: 10px; padding: 0; color: %s; font-family: 'JetBrainsMono Nerd Font', monospace; font-size: 20px; font-weight: 500; box-shadow: none; outline: none; transition: background-color 120ms ease, color 120ms ease; }\n"
+			"button.ref-transport-btn:hover { background-color: %s; color: %s; }\n"
+			"button.ref-transport-primary { font-size: 27px; color: %s; }\n"
+			"button.ref-transport-btn.di-chip-active { color: %s; }\n",
+			chip_bg, chip_fg, chip_hover, lt ? "rgba(0,0,0,0.92)" : "#ffffff",
+			chip_on, chip_fg_on, chip_on, chip_fg_on,
+			transport_fg, transport_hover, transport_on, transport_on, transport_on);
+		g_string_append(css,
+			".di-settings-nav { background-color: rgba(255,255,255,0.035); border-radius: 16px; padding: 10px 8px; }\n"
+			".di-settings-card { background-color: rgba(255,255,255,0.045); border: none; border-radius: 16px; padding: 14px 16px; }\n"
+			".wifi-dash-card { background-color: rgba(255,255,255,0.048); border: none; border-radius: 16px; padding: 12px 14px; }\n"
+			".wifi-net-row { background-color: rgba(255,255,255,0.04); border: none; border-radius: 12px; padding: 9px 14px; margin: 2px 0; transition: background-color 140ms ease; }\n"
+			".wifi-net-row:hover { background-color: rgba(255,255,255,0.095); }\n"
+			".wifi-net-row-active { background-color: rgba(255,255,255,0.14); }\n");
+		/* ---- Reference-style Settings + Connection panels (fixed greyscale) ---- */
+		g_string_append(css,
+			".stg-root { padding: 0; }\n"
+			".stg-sidebar { background-color: rgba(255,255,255,0.032); border-right: 1px solid rgba(255,255,255,0.07); }\n"
+			".stg-brand-tile { min-width: 28px; min-height: 28px; border-radius: 9px; background-color: #f2f2f2; }\n"
+			".stg-brand-tile label { color: #101010; font-size: 14px; font-weight: 700; }\n"
+			".stg-brand-name { font-size: 13.5px; font-weight: 700; color: #f5f5f7; }\n"
+			".stg-brand-sub { font-size: 10.5px; color: rgba(255,255,255,0.40); }\n"
+			".stg-sep { background-color: rgba(255,255,255,0.07); min-height: 1px; }\n"
+			".stg-config-path { font-size: 10px; color: rgba(255,255,255,0.30); }\n"
+			"button.stg-nav { background-image: none; background-color: transparent; border: none; border-radius: 9px; padding: 0 10px; min-height: 31px; min-width: 0; box-shadow: none; outline: none; transition: background-color 160ms ease; }\n"
+			"button.stg-nav:hover { background-color: rgba(255,255,255,0.08); }\n"
+			"button.stg-nav label { color: rgba(255,255,255,0.62); font-size: 13px; font-weight: 500; }\n"
+			"button.stg-nav label.stg-nav-ico { font-size: 14px; }\n"
+			"button.stg-nav-active { background-color: #f2f2f2; }\n"
+			"button.stg-nav-active:hover { background-color: #ffffff; }\n"
+			"button.stg-nav-active label { color: #101010; font-weight: 600; }\n"
+			"button.stg-nav-active label.stg-nav-ico { color: #101010; }\n"
+			"button.stg-back { background-image: none; background-color: transparent; border: none; border-radius: 9px; padding: 0 10px; min-height: 28px; min-width: 0; box-shadow: none; outline: none; }\n"
+			"button.stg-back:hover { background-color: rgba(255,255,255,0.08); }\n"
+			"button.stg-back label { color: rgba(255,255,255,0.58); font-size: 12px; }\n"
+			".stg-title { font-size: 18px; font-weight: 700; color: #f7f7f8; }\n"
+			".stg-subtitle { font-size: 11.5px; color: rgba(255,255,255,0.46); }\n"
+			"button.stg-close { background-image: none; background-color: rgba(255,255,255,0.08); border: none; border-radius: 9999px; min-width: 30px; min-height: 30px; padding: 0; box-shadow: none; outline: none; transition: background-color 150ms ease; }\n"
+			"button.stg-close:hover { background-color: rgba(255,255,255,0.18); }\n"
+			"button.stg-close label { color: rgba(255,255,255,0.72); font-size: 13px; }\n"
+			".stg-group-label { font-size: 12px; font-weight: 700; color: rgba(255,255,255,0.46); }\n"
+			".stg-group-note { font-size: 12.5px; color: rgba(255,255,255,0.36); }\n"
+			".stg-row { background-color: rgba(255,255,255,0.052); border-radius: 16px; min-height: 40px; }\n"
+			"button.stg-row { background-image: none; border: none; box-shadow: none; padding: 0; min-height: 40px; outline: none; transition: background-color 160ms ease; }\n"
+			"button.stg-row:hover { background-color: rgba(255,255,255,0.09); }\n"
+			"scrolledwindow.stg-scroll, scrolledwindow.stg-scroll viewport { background: transparent; }\n"
+			".stg-row-icon { min-width: 36px; min-height: 36px; border-radius: 11px; background-color: rgba(255,255,255,0.075); }\n"
+			".stg-row-icon label { font-size: 16px; color: rgba(255,255,255,0.68); }\n"
+			".stg-row-title { font-size: 15px; font-weight: 500; color: rgba(250,250,250,0.96); }\n"
+			".stg-row-detail { font-size: 12.5px; color: rgba(255,255,255,0.44); }\n"
+			".stg-row-value { font-size: 11.5px; color: rgba(255,255,255,0.34); }\n"
+			".stg-chevron { font-size: 16px; color: rgba(255,255,255,0.42); }\n"
+			".stg-seg-wrap { background-color: rgba(255,255,255,0.06); border-radius: 13px; padding: 3px; }\n"
+			"button.stg-seg { background-image: none; background-color: transparent; border: none; border-radius: 10px; padding: 0 15px; min-height: 30px; min-width: 0; box-shadow: none; outline: none; }\n"
+			"button.stg-seg:hover { background-color: rgba(255,255,255,0.08); }\n"
+			"button.stg-seg label { color: rgba(255,255,255,0.55); font-size: 12.5px; font-weight: 600; }\n"
+			"button.stg-seg-active { background-color: #f2f2f2; }\n"
+			"button.stg-seg-active:hover { background-color: #ffffff; }\n"
+			"button.stg-seg-active label { color: #101010; }\n"
+			"switch.stg-switch { min-width: 48px; min-height: 28px; padding: 3px; background-color: rgba(255,255,255,0.16); }\n"
+			"switch.stg-switch:checked { background-color: #f2f2f2; }\n"
+			"switch.stg-switch slider, switch.stg-switch:hover slider { min-width: 22px; min-height: 22px; background-color: rgba(255,255,255,0.72); }\n"
+			"switch.stg-switch:checked slider { background-color: #101010; }\n"
+			".stg-hero { background-color: rgba(255,255,255,0.052); border-radius: 18px; padding: 16px; }\n"
+			".stg-hero-title { font-size: 17px; font-weight: 700; color: #f6f6f7; }\n"
+			".stg-hero-sub { font-size: 12.5px; color: rgba(255,255,255,0.44); }\n"
+			".stg-kv-row { min-height: 24px; }\n"
+			".stg-kv-key { font-size: 12.5px; color: rgba(255,255,255,0.42); }\n"
+			".stg-kv-val { font-size: 12.5px; font-weight: 500; color: rgba(250,250,250,0.88); }\n"
+			".stg-kv-card { background-color: rgba(255,255,255,0.045); border-radius: 16px; padding: 14px 16px; }\n"
+			".conn-tabs { background-color: rgba(255,255,255,0.06); border-radius: 13px; padding: 3px; }\n"
+			"button.conn-tab { background-image: none; background-color: transparent; border: none; border-radius: 10px; min-height: 30px; min-width: 0; padding: 0 16px; box-shadow: none; outline: none; }\n"
+			"button.conn-tab:hover { background-color: rgba(255,255,255,0.08); }\n"
+			"button.conn-tab label { color: rgba(255,255,255,0.55); font-size: 12.5px; font-weight: 600; }\n"
+			"button.conn-tab-active { background-color: #f2f2f2; }\n"
+			"button.conn-tab-active:hover { background-color: #ffffff; }\n"
+			"button.conn-tab-active label { color: #101010; }\n"
+			"button.conn-net-row { background-image: none; background-color: rgba(255,255,255,0.045); border: 1px solid rgba(255,255,255,0.055); border-radius: 16px; padding: 0; min-height: 60px; box-shadow: none; outline: none; transition: background-color 150ms ease, border-color 150ms ease; }\n"
+			"button.conn-net-row:hover { background-color: rgba(255,255,255,0.078); border-color: rgba(255,255,255,0.10); }\n"
+			"button.conn-net-row-active { background-color: rgba(255,255,255,0.095); border-color: rgba(255,255,255,0.18); }\n"
+			"button.conn-net-row:disabled { opacity: 0.45; }\n"
+			".conn-net-icon { min-width: 34px; min-height: 34px; border-radius: 10px; background-color: rgba(255,255,255,0.07); }\n"
+			".conn-net-icon label { font-size: 17px; color: rgba(255,255,255,0.72); }\n"
+			".conn-net-name { font-size: 14.5px; font-weight: 600; color: rgba(250,250,250,0.96); }\n"
+			".conn-net-meta { font-size: 11.5px; color: rgba(255,255,255,0.44); }\n"
+			".conn-net-signal { font-size: 17px; color: rgba(255,255,255,0.66); }\n"
+			".conn-net-badge { background-color: #f2f2f2; border-radius: 9999px; padding: 2px 9px; }\n"
+			".conn-net-badge label { color: #101010; font-size: 10.5px; font-weight: 700; }\n"
+			".conn-empty { background-color: rgba(255,255,255,0.022); border: 1px solid rgba(255,255,255,0.055); border-radius: 18px; padding: 28px 20px; }\n"
+			".conn-empty-icon { font-size: 34px; color: rgba(255,255,255,0.32); }\n"
+			".conn-empty-title { font-size: 15px; font-weight: 600; color: rgba(250,250,250,0.86); }\n"
+			".conn-empty-detail { font-size: 12.5px; color: rgba(255,255,255,0.40); }\n"
+			".conn-status { font-size: 12px; color: rgba(255,255,255,0.62); }\n"
+			".conn-status-err { color: #f4f4f6; }\n"
+			".conn-modal-card { background-color: rgba(25,25,27,0.985); border: 1px solid rgba(255,255,255,0.12); border-radius: 22px; padding: 20px; box-shadow: 0 18px 50px rgba(0,0,0,0.55); }\n"
+			".conn-modal-title { font-size: 16px; font-weight: 700; color: #f7f7f8; }\n"
+			".conn-modal-sub { font-size: 12.5px; color: rgba(255,255,255,0.44); }\n"
+			".conn-modal-msg { font-size: 12px; color: #f4f4f6; }\n"
+			"entry.stg-entry { background-image: none; background-color: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.12); border-radius: 12px; padding: 0 12px; min-height: 40px; color: #f4f4f6; caret-color: #f4f4f6; font-size: 13px; box-shadow: none; outline: none; }\n"
+			"entry.stg-entry:focus { border-color: rgba(255,255,255,0.34); background-color: rgba(255,255,255,0.10); }\n"
+			"entry.stg-entry placeholder { color: rgba(255,255,255,0.36); }\n"
+			"button.conn-btn-primary { background-image: none; background-color: #f2f2f2; border: none; border-radius: 11px; padding: 0 16px; min-height: 36px; box-shadow: none; outline: none; }\n"
+			"button.conn-btn-primary:hover { background-color: #ffffff; }\n"
+			"button.conn-btn-primary label { color: #101010; font-size: 12px; font-weight: 700; }\n"
+			"button.conn-btn-ghost { background-image: none; background-color: rgba(255,255,255,0.07); border: none; border-radius: 11px; padding: 0 14px; min-height: 36px; box-shadow: none; outline: none; }\n"
+			"button.conn-btn-ghost:hover { background-color: rgba(255,255,255,0.14); }\n"
+			"button.conn-btn-ghost label { color: rgba(255,255,255,0.72); font-size: 12px; font-weight: 600; }\n"
+			"button.conn-icon-btn { background-image: none; background-color: rgba(255,255,255,0.07); border: none; border-radius: 9999px; min-width: 34px; min-height: 34px; padding: 0; box-shadow: none; outline: none; }\n"
+			"button.conn-icon-btn:hover { background-color: rgba(255,255,255,0.15); }\n"
+			"button.conn-icon-btn label { color: rgba(255,255,255,0.72); font-size: 15px; }\n"
+			"button.disp-preset-btn { background-image: none; background-color: rgba(255,255,255,0.055); border: 1px solid rgba(255,255,255,0.07); border-radius: 12px; padding: 8px 12px; color: rgba(255,255,255,0.86); }\n"
+			"button.disp-preset-btn:hover { background-color: rgba(255,255,255,0.10); }\n"
+			"button.disp-preset-active { border: 2px solid #f2f2f2; background-color: rgba(255,255,255,0.12); }\n"
+			".disp-preset-name { font-size: 12px; font-weight: 700; color: rgba(250,250,250,0.94); }\n"
+			".disp-preset-dim { font-size: 11px; color: rgba(255,255,255,0.44); font-family: 'JetBrainsMono Nerd Font', monospace; }\n");
+		g_string_append(css,
+			"scale.stg-scale { min-height: 22px; padding: 4px 0; }\n"
+			"scale.stg-scale trough { min-height: 8px; border: none; border-radius: 9999px; background-color: rgba(255,255,255,0.14); }\n"
+			"scale.stg-scale highlight { border-radius: 9999px; background-color: #f2f2f2; }\n"
+			"scale.stg-scale slider, scale.stg-scale:hover slider { min-width: 16px; min-height: 16px; margin: -4px; border: none; border-radius: 9999px; background-color: #f2f2f2; box-shadow: none; }\n"
+			"scrolledwindow.stg-scroll scrollbar slider { min-width: 4px; min-height: 24px; border-radius: 9999px; background-color: rgba(255,255,255,0.18); }\n"
+			"scrolledwindow.stg-scroll scrollbar { background-color: transparent; border: none; }\n"
+			"scrolledwindow.conn-edge-scroll scrollbar.vertical { margin: 4px 5px 14px 0; }\n");
 	}
 }
 
@@ -11570,17 +13514,6 @@ static void on_weather_fetch_done(GObject *src, GAsyncResult *res, gpointer data
 	}
 	g_free(out);
 	g_object_unref(proc);
-	if (app->s2_weather_lbl && app->weather_loaded) {
-		const char *wico = "☀";
-		const char *wd = app->weather_desc;
-		if (strstr(wd, "Thunder") || strstr(wd, "thunder") || strstr(wd, "雷")) wico = "⚡";
-		else if (strstr(wd, "Snow") || strstr(wd, "snow") || strstr(wd, "雪")) wico = "❄";
-		else if (strstr(wd, "Rain") || strstr(wd, "rain") || strstr(wd, "Drizzle") || strstr(wd, "雨")) wico = "🌧";
-		else if (strstr(wd, "Cloud") || strstr(wd, "cloud") || strstr(wd, "Overcast") || strstr(wd, "Mist") || strstr(wd, "Fog") || strstr(wd, "云") || strstr(wd, "阴") || strstr(wd, "雾")) wico = "☁";
-		char wbuf[32];
-		snprintf(wbuf, sizeof(wbuf), "%s %d°C", wico, app->weather_temp_c);
-		gtk_label_set_text(GTK_LABEL(app->s2_weather_lbl), wbuf);
-	}
 	if (app->hub_dash_area) gtk_widget_queue_draw(app->hub_dash_area);
 	if (app->hub_weather_area) gtk_widget_queue_draw(app->hub_weather_area);
 	if (app->clock_tank_area) gtk_widget_queue_draw(app->clock_tank_area);
@@ -11689,326 +13622,26 @@ static void usage_record_tick(struct bar_app *app) {
 	}
 }
 
-/* --- Feature 1 & 2: Dock / Bar Style Switchers --- */
-static void apply_setting_row_enabled(GtkWidget *row, gboolean en) {
-	if (!row) return;
-	gtk_widget_set_sensitive(row, en);
-	gtk_widget_set_opacity(row, en ? 1.0 : 0.36);
-	if (en) gtk_widget_remove_css_class(row, "di-row-disabled");
-	else gtk_widget_add_css_class(row, "di-row-disabled");
-}
-
-static void sync_bar_glass_controls_sensitive(struct bar_app *app) {
-	if (!app) return;
-	gboolean en = (app->bar_style == 0);
-	apply_setting_row_enabled(app->bar_glass_row, en);
-	gboolean sub_en = en && app->bar_glass;
-	apply_setting_row_enabled(app->bar_glass_r_row, sub_en);
-	apply_setting_row_enabled(app->bar_glass_a_row, sub_en);
-	apply_setting_row_enabled(app->bar_glass_b_row, sub_en);
-}
-
-static void sync_style_selector_ui(struct bar_app *app) {
-	sync_bar_glass_controls_sensitive(app);
-	if (!app) return;
-	for (int i = 0; i < 2; i++) {
-		if (!app->dock_style_btns[i]) continue;
-		if (app->dock_style == i) gtk_widget_add_css_class(app->dock_style_btns[i], "di-chip-active");
-		else gtk_widget_remove_css_class(app->dock_style_btns[i], "di-chip-active");
-	}
-	for (int i = 0; i < 3; i++) {
-		if (!app->bar_style_btns[i]) continue;
-		if (app->bar_style == i) gtk_widget_add_css_class(app->bar_style_btns[i], "di-chip-active");
-		else gtk_widget_remove_css_class(app->bar_style_btns[i], "di-chip-active");
-	}
-}
-
-static void on_dock_glass_radius_changed(GtkRange *range, gpointer data) {
-	struct bar_app *app = data;
-	app->dock_glass_radius = (int)lround(gtk_range_get_value(range));
-	if (app->dock_glass_r_lbl) {
-		char buf[16];
-		snprintf(buf, sizeof(buf), "%dpx", app->dock_glass_radius);
-		gtk_label_set_text(GTK_LABEL(app->dock_glass_r_lbl), buf);
-	}
-	apply_m3_theme_css_pal(app, &app->m3);
-	update_dock_layout_and_input(app);
-	save_bar_settings(app);
-}
-
-static void on_dock_glass_alpha_changed(GtkRange *range, gpointer data) {
-	struct bar_app *app = data;
-	app->dock_glass_alpha = clamp_d(gtk_range_get_value(range), 0.06, 0.88);
-	if (app->dock_glass_a_lbl) {
-		char buf[16];
-		snprintf(buf, sizeof(buf), "%.0f%%", app->dock_glass_alpha * 100.0);
-		gtk_label_set_text(GTK_LABEL(app->dock_glass_a_lbl), buf);
-	}
-	apply_m3_theme_css_pal(app, &app->m3);
-	save_bar_settings(app);
-}
-
-static void on_dock_glass_blur_changed(GtkRange *range, gpointer data) {
-	struct bar_app *app = data;
-	app->dock_glass_blur = clamp_d(gtk_range_get_value(range), 0.0, 1.0);
-	if (app->dock_glass_b_lbl) {
-		char buf[16];
-		snprintf(buf, sizeof(buf), "%.0f%%", app->dock_glass_blur * 100.0);
-		gtk_label_set_text(GTK_LABEL(app->dock_glass_b_lbl), buf);
-	}
-	update_dock_layout_and_input(app);
-	save_bar_settings(app);
-}
-
+/* --- Dynamic Island Bar Setup (Default & Segmented Pills & Docks removed) --- */
 static void on_home_back_clicked(GtkButton *btn, gpointer data) {
 	(void)btn;
 	struct bar_app *app = data;
 	show_island(app, ISLAND_SINGLE_HUB, app->notch_btn);
 }
 
-static void on_dock_style_btn_clicked(GtkButton *btn, gpointer data) {
-	struct bar_app *app = data;
-	app->dock_style = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "dock-style"));
-	sync_style_selector_ui(app);
-	apply_m3_theme_css_pal(app, &app->m3);
-	for (int i = 0; i < app->num_vec_icons; i++) {
-		if (app->vec_icons[i] && GTK_IS_WIDGET(app->vec_icons[i])) gtk_widget_queue_draw(app->vec_icons[i]);
-	}
-	update_dock_layout_and_input(app);
-	save_bar_settings(app);
-}
-
 static void apply_bar_style(struct bar_app *app) {
 	if (!app || !app->bar_root) return;
-	int st = app->bar_style;
-	if (st == 1) {
-		/* Single Dynamic Island: hide side clusters & ALL style-2 extras! */
-		if (app->bar_left_box) gtk_widget_set_visible(app->bar_left_box, FALSE);
-		if (app->bar_right_box) gtk_widget_set_visible(app->bar_right_box, FALSE);
-		if (app->clock_btn) gtk_widget_set_visible(app->clock_btn, FALSE);
-		if (app->s2_center_btn) gtk_widget_set_visible(app->s2_center_btn, FALSE);
-		if (app->s2_media_pill) gtk_widget_set_visible(app->s2_media_pill, FALSE);
-		if (app->media_btn) gtk_widget_set_visible(app->media_btn, FALSE);
-		if (app->s2_widgets_btn) gtk_widget_set_visible(app->s2_widgets_btn, FALSE);
-		if (app->s2_win_btn) gtk_widget_set_visible(app->s2_win_btn, FALSE);
-		if (app->s2_bt_btn) gtk_widget_set_visible(app->s2_bt_btn, FALSE);
-		if (app->s2_pwr_btn) gtk_widget_set_visible(app->s2_pwr_btn, FALSE);
-		if (app->wifi_lbl) gtk_widget_set_visible(app->wifi_lbl, FALSE);
-		if (app->notch_wrap) gtk_widget_set_visible(app->notch_wrap, TRUE);
-		if (app->notch_btn) gtk_widget_set_visible(app->notch_btn, TRUE);
-		if (app->bar_center_box) gtk_widget_set_valign(app->bar_center_box, GTK_ALIGN_CENTER);
-		if (app->s2_left_group) gtk_widget_remove_css_class(app->s2_left_group, "sb-s2-group");
-		if (app->s2_right_group) gtk_widget_remove_css_class(app->s2_right_group, "sb-s2-group");
-		if (app->s2_status_group) gtk_widget_remove_css_class(app->s2_status_group, "sb-s2-dock");
-		if (app->arch_btn) gtk_widget_remove_css_class(app->arch_btn, "sb-s2-sq");
-		if (app->wp_btn) gtk_widget_remove_css_class(app->wp_btn, "sb-s2-sq");
-		gtk_widget_remove_css_class(app->bar_root, "sb-bar-s2");
-		sync_bar_glass_blur(app);
-	} else if (st == 2) {
-		/* Style 2: Segmented rounded-rect floating capsules + colorful right status dock */
-		if (app->bar_left_box) gtk_widget_set_visible(app->bar_left_box, TRUE);
-		if (app->bar_right_box) gtk_widget_set_visible(app->bar_right_box, TRUE);
-		if (app->clock_btn) gtk_widget_set_visible(app->clock_btn, FALSE);
-		if (app->s2_center_btn) gtk_widget_set_visible(app->s2_center_btn, TRUE);
-		if (app->notch_wrap) gtk_widget_set_visible(app->notch_wrap, FALSE);
-		if (app->notch_btn) gtk_widget_set_visible(app->notch_btn, FALSE);
-		if (app->bar_center_box) gtk_widget_set_valign(app->bar_center_box, GTK_ALIGN_CENTER);
-		gtk_widget_add_css_class(app->bar_root, "sb-bar-s2");
-		if (app->s2_left_group) {
-			gtk_widget_remove_css_class(app->s2_left_group, "sb-s2-group");
-			gtk_box_set_spacing(GTK_BOX(app->s2_left_group), 6);
-		}
-		if (app->arch_btn) {
-			gtk_widget_remove_css_class(app->arch_btn, "sb-pill-round");
-			gtk_widget_add_css_class(app->arch_btn, "sb-s2-sq");
-			gtk_widget_set_size_request(app->arch_btn, 38, 38);
-		}
-		if (app->wp_btn) {
-			gtk_widget_remove_css_class(app->wp_btn, "sb-pill-round");
-			gtk_widget_add_css_class(app->wp_btn, "sb-s2-sq");
-			gtk_widget_set_size_request(app->wp_btn, 38, 38);
-		}
-		if (app->media_btn) gtk_widget_set_visible(app->media_btn, FALSE);
-		if (app->s2_media_pill) gtk_widget_set_visible(app->s2_media_pill, TRUE);
-		if (app->s2_widgets_btn) gtk_widget_set_visible(app->s2_widgets_btn, FALSE);
-		if (app->s2_win_btn) gtk_widget_set_visible(app->s2_win_btn, FALSE);
-		if (app->power_btn) gtk_widget_set_visible(app->power_btn, FALSE);
-		if (app->s2_pwr_btn) gtk_widget_set_visible(app->s2_pwr_btn, TRUE);
-		if (app->s2_bt_btn) gtk_widget_set_visible(app->s2_bt_btn, TRUE);
-		if (app->wifi_lbl) gtk_widget_set_visible(app->wifi_lbl, TRUE);
-		if (app->s2_right_group) gtk_widget_add_css_class(app->s2_right_group, "sb-s2-group");
-		if (app->s2_status_group) {
-			gtk_widget_add_css_class(app->s2_status_group, "sb-s2-dock");
-			gtk_box_set_spacing(GTK_BOX(app->s2_status_group), 3);
-		}
-		if (app->bar_right_box && app->s2_right_group && app->s2_status_group) {
-			gtk_box_reorder_child_after(GTK_BOX(app->bar_right_box),
-				app->s2_status_group, app->s2_right_group);
-		}
-		if (app->wifi_btn) {
-			gtk_widget_remove_css_class(app->wifi_btn, "sb-pill-round");
-			gtk_widget_remove_css_class(app->wifi_btn, "sb-s2-btn");
-			gtk_widget_set_size_request(app->wifi_btn, -1, 30);
-			gtk_widget_add_css_class(app->wifi_btn, "sb-s2-chip-wifi");
-		}
-		if (app->vol_btn) {
-			gtk_widget_remove_css_class(app->vol_btn, "sb-s2-accent");
-			gtk_widget_set_size_request(app->vol_btn, -1, 30);
-			gtk_widget_add_css_class(app->vol_btn, "sb-s2-chip-vol");
-		}
-		if (app->bat_btn) {
-			gtk_widget_add_css_class(app->bat_btn, "sb-s2-chip-bat");
-		}
-		if (app->arch_img) {
-			g_object_set_data(G_OBJECT(app->arch_img), "vec-role", GINT_TO_POINTER(ICON_ARCH));
-			gtk_widget_queue_draw(app->arch_img);
-		}
-		if (app->wp_img) {
-			g_object_set_data(G_OBJECT(app->wp_img), "vec-role", GINT_TO_POINTER(ICON_ON_SURFACE));
-			gtk_widget_queue_draw(app->wp_img);
-		}
-		if (app->draw_top_img) {
-			g_object_set_data(G_OBJECT(app->draw_top_img), "vec-role", GINT_TO_POINTER(ICON_ON_SURFACE));
-			gtk_widget_queue_draw(app->draw_top_img);
-		}
-		if (app->ctrl_img) {
-			g_object_set_data(G_OBJECT(app->ctrl_img), "vec-role", GINT_TO_POINTER(ICON_ON_SURFACE));
-			gtk_widget_queue_draw(app->ctrl_img);
-		}
-		if (app->pwr_img) {
-			g_object_set_data(G_OBJECT(app->pwr_img), "vec-role", GINT_TO_POINTER(ICON_ON_SURFACE));
-			gtk_widget_queue_draw(app->pwr_img);
-		}
-		if (app->wifi_img) {
-			g_object_set_data(G_OBJECT(app->wifi_img), "vec-role", GINT_TO_POINTER(ICON_DARK_CHIP));
-			gtk_widget_queue_draw(app->wifi_img);
-		}
-		if (app->vol_img) {
-			g_object_set_data(G_OBJECT(app->vol_img), "vec-role", GINT_TO_POINTER(ICON_DARK_CHIP));
-			gtk_widget_queue_draw(app->vol_img);
-		}
-		if (app->bat_img) {
-			g_object_set_data(G_OBJECT(app->bat_img), "vec-role", GINT_TO_POINTER(ICON_PRIMARY));
-			gtk_widget_queue_draw(app->bat_img);
-		}
-		if (app->ws_area) {
-			gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(app->ws_area), 40);
-			gtk_widget_queue_draw(app->ws_area);
-		}
-		fetch_weather_async(app, false);
-		sync_bar_glass_blur(app);
-	} else {
-		/* Default clean bar */
-		if (app->bar_left_box) gtk_widget_set_visible(app->bar_left_box, TRUE);
-		if (app->bar_right_box) gtk_widget_set_visible(app->bar_right_box, TRUE);
-		if (app->clock_btn) gtk_widget_set_visible(app->clock_btn, TRUE);
-		if (app->s2_center_btn) gtk_widget_set_visible(app->s2_center_btn, FALSE);
-		if (app->notch_wrap) gtk_widget_set_visible(app->notch_wrap, FALSE);
-		if (app->notch_btn) gtk_widget_set_visible(app->notch_btn, FALSE);
-		if (app->bar_center_box) gtk_widget_set_valign(app->bar_center_box, GTK_ALIGN_CENTER);
-		if (app->s2_left_group) {
-			gtk_widget_remove_css_class(app->s2_left_group, "sb-s2-group");
-			gtk_box_set_spacing(GTK_BOX(app->s2_left_group), 2);
-		}
-		if (app->arch_btn) {
-			gtk_widget_remove_css_class(app->arch_btn, "sb-s2-sq");
-			gtk_widget_add_css_class(app->arch_btn, "sb-pill-round");
-			gtk_widget_set_size_request(app->arch_btn, PILL_H, PILL_H);
-		}
-		if (app->wp_btn) {
-			gtk_widget_remove_css_class(app->wp_btn, "sb-s2-sq");
-			gtk_widget_add_css_class(app->wp_btn, "sb-pill-round");
-			gtk_widget_set_size_request(app->wp_btn, PILL_H, PILL_H);
-		}
-		if (app->media_btn) gtk_widget_set_visible(app->media_btn, TRUE);
-		if (app->s2_media_pill) gtk_widget_set_visible(app->s2_media_pill, FALSE);
-		if (app->s2_right_group) gtk_widget_remove_css_class(app->s2_right_group, "sb-s2-group");
-		if (app->s2_status_group) {
-			gtk_widget_remove_css_class(app->s2_status_group, "sb-s2-dock");
-			gtk_box_set_spacing(GTK_BOX(app->s2_status_group), 8);
-		}
-		if (app->bar_right_box && app->s2_right_group && app->s2_status_group) {
-			gtk_box_reorder_child_after(GTK_BOX(app->bar_right_box),
-				app->s2_right_group, app->s2_status_group);
-		}
-		gtk_widget_remove_css_class(app->bar_root, "sb-bar-s2");
-		if (app->s2_widgets_btn) gtk_widget_set_visible(app->s2_widgets_btn, FALSE);
-		if (app->s2_win_btn) gtk_widget_set_visible(app->s2_win_btn, FALSE);
-		if (app->s2_bt_btn) gtk_widget_set_visible(app->s2_bt_btn, FALSE);
-		if (app->s2_pwr_btn) gtk_widget_set_visible(app->s2_pwr_btn, FALSE);
-		if (app->power_btn) gtk_widget_set_visible(app->power_btn, TRUE);
-		if (app->wifi_lbl) gtk_widget_set_visible(app->wifi_lbl, FALSE);
-		if (app->vol_btn) {
-			gtk_widget_remove_css_class(app->vol_btn, "sb-s2-accent");
-			gtk_widget_remove_css_class(app->vol_btn, "sb-s2-chip-vol");
-			gtk_widget_set_size_request(app->vol_btn, -1, -1);
-		}
-		if (app->bat_btn) {
-			gtk_widget_remove_css_class(app->bat_btn, "sb-s2-chip-bat");
-		}
-		if (app->wifi_btn) {
-			gtk_widget_remove_css_class(app->wifi_btn, "sb-s2-btn");
-			gtk_widget_remove_css_class(app->wifi_btn, "sb-s2-chip-wifi");
-			gtk_widget_add_css_class(app->wifi_btn, "sb-pill-round");
-			gtk_widget_set_size_request(app->wifi_btn, PILL_H, PILL_H);
-		}
-		if (app->arch_img) {
-			g_object_set_data(G_OBJECT(app->arch_img), "vec-role", GINT_TO_POINTER(ICON_ARCH));
-			gtk_widget_queue_draw(app->arch_img);
-		}
-		if (app->wp_img) {
-			g_object_set_data(G_OBJECT(app->wp_img), "vec-role", GINT_TO_POINTER(ICON_BAR_FG));
-			gtk_widget_queue_draw(app->wp_img);
-		}
-		if (app->draw_top_img) {
-			g_object_set_data(G_OBJECT(app->draw_top_img), "vec-role", GINT_TO_POINTER(ICON_BAR_FG));
-			gtk_widget_queue_draw(app->draw_top_img);
-		}
-		if (app->ctrl_img) {
-			g_object_set_data(G_OBJECT(app->ctrl_img), "vec-role", GINT_TO_POINTER(ICON_BAR_FG));
-			gtk_widget_queue_draw(app->ctrl_img);
-		}
-		if (app->pwr_img) {
-			g_object_set_data(G_OBJECT(app->pwr_img), "vec-role", GINT_TO_POINTER(ICON_BAR_FG));
-			gtk_widget_queue_draw(app->pwr_img);
-		}
-		if (app->wifi_img) {
-			g_object_set_data(G_OBJECT(app->wifi_img), "vec-role", GINT_TO_POINTER(ICON_BAR_FG));
-			gtk_widget_queue_draw(app->wifi_img);
-		}
-		if (app->vol_img) {
-			g_object_set_data(G_OBJECT(app->vol_img), "vec-role", GINT_TO_POINTER(ICON_BAR_FG));
-			gtk_widget_queue_draw(app->vol_img);
-		}
-		if (app->bat_img) {
-			g_object_set_data(G_OBJECT(app->bat_img), "vec-role", GINT_TO_POINTER(ICON_BAR_FG));
-			gtk_widget_queue_draw(app->bat_img);
-		}
-		if (app->clock_btn) gtk_widget_remove_css_class(app->clock_btn, "sb-s2-btn");
-		if (app->ws_area) {
-			gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(app->ws_area), WS_AREA_H);
-			gtk_widget_queue_draw(app->ws_area);
-		}
-		sync_bar_glass_blur(app);
-	}
+	app->bar_style = 1;
+	if (app->bar_left_box) gtk_widget_set_visible(app->bar_left_box, FALSE);
+	if (app->bar_right_box) gtk_widget_set_visible(app->bar_right_box, FALSE);
+	if (app->clock_btn) gtk_widget_set_visible(app->clock_btn, FALSE);
+	if (app->media_btn) gtk_widget_set_visible(app->media_btn, FALSE);
+	if (app->wifi_lbl) gtk_widget_set_visible(app->wifi_lbl, FALSE);
+	if (app->notch_wrap) gtk_widget_set_visible(app->notch_wrap, !app->island_fs_hidden);
+	if (app->notch_btn) gtk_widget_set_visible(app->notch_btn, TRUE);
+	if (app->bar_center_box) gtk_widget_set_valign(app->bar_center_box, GTK_ALIGN_START);
+	sync_bar_glass_blur(app);
 	apply_m3_theme_css_pal(app, &app->m3);
-}
-
-static void on_bar_style_btn_clicked(GtkButton *btn, gpointer data) {
-	struct bar_app *app = data;
-	app->bar_style = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "bar-style"));
-	sync_style_selector_ui(app);
-	apply_bar_style(app);
-	save_bar_settings(app);
-}
-
-static gboolean notch_jelly_clear_cb(gpointer data) {
-	GtkWidget *btn = data;
-	if (GTK_IS_WIDGET(btn)) {
-		gtk_widget_remove_css_class(btn, "sb-notch-jelly");
-	}
-	g_object_unref(btn);
-	return G_SOURCE_REMOVE;
 }
 
 /* Sample point along a pill/rounded-rect perimeter at normalized t in [0, 1) */
@@ -12059,124 +13692,241 @@ static void notch_pill_point(double x, double y, double w, double h, double r,
 }
 
 static void on_notch_glow_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
-	(void)area;
-	struct bar_app *app = data;
-	if (!app || app->notch_glow_alpha <= 0.005 || w < 16 || h < 12) return;
-	const struct m3_palette *m = &app->m3;
-	double x = 1.5, y = 4.5, pw = (double)w - 3.0, ph = (double)h - 6.0;
-	double r = ph * 0.5;
-	double a_all = app->notch_glow_alpha;
-
-	/* Subtle full perimeter halo */
-	cairo_new_path(cr);
-	cairo_rounded_rect(cr, x, y, pw, ph, r);
-	cairo_set_source_rgba(cr, m->primary[0], m->primary[1], m->primary[2], 0.16 * a_all);
-	cairo_set_line_width(cr, 1.3);
-	cairo_stroke(cr);
-
-	/* Two opposing smooth Material You gradient comet marquees */
-	const int segs = 64;
-	const double span = 0.34;
-	cairo_set_line_cap(cr, CAIRO_LINE_CAP_BUTT);
-	for (int arm = 0; arm < 2; arm++) {
-		double head = fmod(app->notch_glow_phase + arm * 0.5, 1.0);
-		if (head < 0.0) head += 1.0;
-		for (int i = 0; i < segs; i++) {
-			double u0 = (double)i / (double)segs;
-			double u1 = (double)(i + 1) / (double)segs;
-			double t0 = head - span * (1.0 - u0);
-			double t1 = head - span * (1.0 - u1);
-			double x0, y0, x1, y1;
-			notch_pill_point(x, y, pw, ph, r, t0, &x0, &y0);
-			notch_pill_point(x, y, pw, ph, r, t1, &x1, &y1);
-			/* Soft smooth fade along tail with gentle leading tip */
-			double fade = pow(u1, 2.0) * a_all;
-			double cr_c = lerp_d(m->tertiary[0], m->primary[0], u1);
-			double cg_c = lerp_d(m->tertiary[1], m->primary[1], u1);
-			double cb_c = lerp_d(m->tertiary[2], m->primary[2], u1);
-			/* Outer soft bloom pass */
-			cairo_new_path(cr);
-			cairo_move_to(cr, x0, y0);
-			cairo_line_to(cr, x1, y1);
-			cairo_set_source_rgba(cr, cr_c, cg_c, cb_c, fade * 0.28);
-			cairo_set_line_width(cr, 4.2);
-			cairo_stroke(cr);
-			/* Crisp luminous core pass */
-			cairo_new_path(cr);
-			cairo_move_to(cr, x0, y0);
-			cairo_line_to(cr, x1, y1);
-			cairo_set_source_rgba(cr, lerp_d(cr_c, 1.0, 0.30), lerp_d(cg_c, 1.0, 0.30), lerp_d(cb_c, 1.0, 0.30), fade * 0.94);
-			cairo_set_line_width(cr, 1.7);
-			cairo_stroke(cr);
-		}
-		/* Rounded glowing head cap to avoid harsh cut without double-blending tail */
-		double hx, hy;
-		notch_pill_point(x, y, pw, ph, r, head, &hx, &hy);
-		cairo_new_path(cr);
-		cairo_arc(cr, hx, hy, 2.1, 0.0, 2.0 * M_PI);
-		cairo_set_source_rgba(cr, m->primary[0], m->primary[1], m->primary[2], 0.28 * a_all);
-		cairo_fill(cr);
-		cairo_new_path(cr);
-		cairo_arc(cr, hx, hy, 0.9, 0.0, 2.0 * M_PI);
-		cairo_set_source_rgba(cr, lerp_d(m->primary[0], 1.0, 0.30), lerp_d(m->primary[1], 1.0, 0.30), lerp_d(m->primary[2], 1.0, 0.30), 0.94 * a_all);
-		cairo_fill(cr);
-	}
+	(void)area; (void)cr; (void)w; (void)h; (void)data;
+	(void)notch_pill_point;
 }
 
-static gboolean on_notch_glow_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer data) {
-	(void)widget;
+/* Keeps the collapsed pill alive between the one-second status ticks: the
+ * spectrum ribbon, cover pulse, timer capsule and pixel-clock rolls all need
+ * a real frame clock. Only the pill is redrawn, so idle cost stays near zero. */
+static gboolean on_pill_anim_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer data) {
 	struct bar_app *app = data;
 	static gint64 last_us = 0;
 	gint64 now_us = clock ? gdk_frame_clock_get_frame_time(clock) : g_get_monotonic_time();
-	double dt = (last_us > 0) ? (double)(now_us - last_us) * 1e-6 : (1.0 / 60.0);
-	if (dt < 0.001) dt = 0.001;
+	double dt = (last_us > 0) ? (double)(now_us - last_us) * 1e-6 : (1.0 / 30.0);
+	if (dt <= 0.001) dt = 0.001;
 	if (dt > 0.05) dt = 0.05;
 	last_us = now_us;
-
-	double tgt = app->notch_hovered ? 1.0 : 0.0;
-	double k_alpha = 1.0 - exp(-dt * 4.2);
-	app->notch_glow_alpha += (tgt - app->notch_glow_alpha) * k_alpha;
-	/* Ease angular speed smoothly with squared fade alpha (longer gentle ramp-in) */
-	double a = clamp_d(app->notch_glow_alpha, 0.0, 1.0);
-	double speed = 0.26 * a * a;
-	app->notch_glow_phase = fmod(app->notch_glow_phase + dt * speed, 1.0);
-	if (app->notch_glow_area) gtk_widget_queue_draw(app->notch_glow_area);
-	if (!app->notch_hovered && app->notch_glow_alpha < 0.008) {
-		app->notch_glow_alpha = 0.0;
-		app->notch_glow_tick = 0;
-		last_us = 0;
-		if (app->notch_glow_area) gtk_widget_queue_draw(app->notch_glow_area);
-		return G_SOURCE_REMOVE;
+	/* While the expanded panel owns the screen the bar's own pill is hidden
+	 * (opacity 0), so don't spend a 60fps cairo/Pango redraw on it. It is
+	 * redrawn explicitly while closing for the pill crossfade. */
+	if (app->island_phase != ANIM_HIDDEN && app->island_phase != ANIM_CLOSING) {
+		return G_SOURCE_CONTINUE;
 	}
+	/* Closing starts with the overlay fully opaque and the pill at opacity 0;
+	 * don't paint the (heavy) media pill until the crossfade actually begins. */
+	if (app->island_phase == ANIM_CLOSING && app->notch_btn &&
+			gtk_widget_get_opacity(app->notch_btn) < 0.01) {
+		return G_SOURCE_CONTINUE;
+	}
+
+	double tgt_w = (double)di_pill_target_width(app);
+	double tgt_h = (double)di_pill_target_height(app);
+	double tgt_hover = app->island_minimal_mode ? 0.0 : 1.0;
+	double tgt_min_a = app->island_minimal_mode ? 1.0 : 0.0;
+	if (app->pill_cur_w < 20.0) app->pill_cur_w = tgt_w;
+	if (app->pill_cur_h < 12.0) app->pill_cur_h = tgt_h;
+
+	bool min_fading = (fabs(app->pill_min_clock_a - tgt_min_a) > 0.005);
+	bool morphing = (fabs(app->pill_cur_w - tgt_w) > 0.35 ||
+		fabs(app->pill_cur_h - tgt_h) > 0.25 ||
+		fabs(app->pill_hover_t - tgt_hover) > 0.005 ||
+		min_fading ||
+		fabs(app->pill_vel_w) > 1.2 || fabs(app->pill_vel_h) > 1.2);
+	bool animating = morphing || app->media_playing || app->di_timer_running ||
+		app->di_focus_running || app->di_sw_running || app->di_timer_alert;
+	if (!animating) return G_SOURCE_CONTINUE;
+
+	if (morphing) {
+		bool expanding = (tgt_w > app->pill_cur_w || tgt_h > app->pill_cur_h);
+		double pk = expanding ? 128.0 : 165.0;
+		double pd = expanding ? 20.8 : 24.0;
+		spring_step(&app->pill_cur_w, &app->pill_vel_w, tgt_w, pk, pd, dt);
+		spring_step(&app->pill_cur_h, &app->pill_vel_h, tgt_h, pk, pd, dt);
+		if (app->pill_cur_w < 64.0) app->pill_cur_w = 64.0;
+		if (app->pill_cur_h < 22.0) app->pill_cur_h = 22.0;
+		double hk = 1.0 - exp(-dt * (expanding ? 5.8 : 6.8));
+		app->pill_hover_t += (tgt_hover - app->pill_hover_t) * hk;
+		double mk = 1.0 - exp(-dt * (app->island_minimal_mode ? 9.5 : 8.5));
+		app->pill_min_clock_a += (tgt_min_a - app->pill_min_clock_a) * mk;
+		if (fabs(app->pill_min_clock_a - tgt_min_a) <= 0.005) {
+			app->pill_min_clock_a = tgt_min_a;
+		}
+		if (fabs(app->pill_cur_w - tgt_w) <= 0.35 && fabs(app->pill_vel_w) <= 1.2) {
+			app->pill_cur_w = tgt_w;
+			app->pill_vel_w = 0.0;
+		}
+		if (fabs(app->pill_cur_h - tgt_h) <= 0.25 && fabs(app->pill_vel_h) <= 1.2) {
+			app->pill_cur_h = tgt_h;
+			app->pill_vel_h = 0.0;
+		}
+		if (fabs(app->pill_hover_t - tgt_hover) <= 0.005) {
+			app->pill_hover_t = tgt_hover;
+		}
+		int nw = (int)lround(app->pill_cur_w);
+		int nh = (int)lround(app->pill_cur_h);
+		if (widget) {
+			if (gtk_drawing_area_get_content_width(GTK_DRAWING_AREA(widget)) != nw)
+				gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(widget), nw);
+			if (gtk_drawing_area_get_content_height(GTK_DRAWING_AREA(widget)) != nh)
+				gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(widget), nh);
+		}
+		if (app->island_minimal_mode) {
+			if (app->notch_btn) gtk_widget_add_css_class(app->notch_btn, "sb-notch-minimal");
+			sync_bar_win_height(app, 34);
+		} else {
+			if (app->notch_btn) gtk_widget_remove_css_class(app->notch_btn, "sb-notch-minimal");
+			sync_bar_win_height(app, 62);
+		}
+		sync_bar_input_region(app);
+	}
+
+	app->di_shimmer_phase += dt * 1.45;
+	if (app->di_shimmer_phase > 1000.0) app->di_shimmer_phase -= 1000.0;
+	app->di_alert_pulse += dt * 4.5;
+	if (app->di_alert_pulse > 1000.0) app->di_alert_pulse -= 1000.0;
+	app->eq_phase += dt * 1.4;
+	if (app->media_playing && !(app->eq_has_audio && app->eq_proc)) {
+		for (int i = 0; i < EQ_BARS; i++) {
+			double tgt = 0.22 + 0.58 * fabs(sin(app->eq_phase *
+				(1.2 + (i % 5) * 0.25) + i * 0.55));
+			double k = clamp_d(dt * ((tgt > app->eq_bars[i]) ? 28.0 : 12.0), 0.0, 1.0);
+			app->eq_bars[i] = lerp_d(app->eq_bars[i], tgt, k);
+		}
+	}
+	for (int di = 0; di < 6; di++) {
+		if (app->di_clk_roll[di] < 1.0) {
+			app->di_clk_roll[di] = fmin(1.0, app->di_clk_roll[di] + dt / 0.56);
+		}
+	}
+	if (widget) gtk_widget_queue_draw(widget);
 	return G_SOURCE_CONTINUE;
 }
 
-static void notch_ensure_glow_tick(struct bar_app *app) {
-	if (app && app->notch_glow_area && app->notch_glow_tick == 0) {
-		app->notch_glow_tick = gtk_widget_add_tick_callback(
-			app->notch_glow_area, on_notch_glow_tick, app, NULL);
+static void island_cancel_leave_timer(struct bar_app *app) {
+	if (app->island_leave_timeout) {
+		g_source_remove(app->island_leave_timeout);
+		app->island_leave_timeout = 0;
 	}
 }
 
-static void on_notch_enter(GtkEventControllerMotion *ctrl, double x, double y, gpointer data) {
+static gboolean island_leave_timeout_cb(gpointer data) {
+	struct bar_app *app = data;
+	app->island_leave_timeout = 0;
+	if (app->bar_style != 1) return G_SOURCE_REMOVE;
+	if (app->island_phase != ANIM_OPEN && app->island_phase != ANIM_OPENING) return G_SOURCE_REMOVE;
+	if (app->notch_pointer_inside || app->island_hovering) return G_SOURCE_REMOVE;
+	if (app->island_page == ISLAND_PILL_PREVIEW) {
+		if (app->di_timer_alert) return G_SOURCE_REMOVE;
+		hide_island(app);
+		return G_SOURCE_REMOVE;
+	}
+	if (!app->island_hover_open) return G_SOURCE_REMOVE;
+	if (app->island_pinned || !app->island_opened_by_hover) return G_SOURCE_REMOVE;
+	if (app->di_meter_drag_idx >= 0) return G_SOURCE_REMOVE;
+	hide_island(app);
+	return G_SOURCE_REMOVE;
+}
+
+static void island_schedule_leave(struct bar_app *app) {
+	if (app->bar_style != 1) return;
+	if (app->island_leave_timeout) return;
+	if (app->island_phase != ANIM_OPEN && app->island_phase != ANIM_OPENING) return;
+	if (app->island_page == ISLAND_PILL_PREVIEW) {
+		if (app->di_timer_alert) return;
+		app->island_leave_timeout = g_timeout_add(150, island_leave_timeout_cb, app);
+		return;
+	}
+	if (!app->island_hover_open) return;
+	app->island_leave_timeout = g_timeout_add(90, island_leave_timeout_cb, app);
+}
+
+static void on_island_card_enter(GtkEventControllerMotion *ctrl, double x, double y, gpointer data) {
 	(void)ctrl; (void)x; (void)y;
 	struct bar_app *app = data;
+	app->island_hovering = true;
+	island_cancel_leave_timer(app);
+}
+
+static void on_island_card_leave(GtkEventControllerMotion *ctrl, gpointer data) {
+	(void)ctrl;
+	struct bar_app *app = data;
+	app->island_hovering = false;
+	island_schedule_leave(app);
+}
+
+static void notch_update_pointer(struct bar_app *app, double x, double y) {
+	double ox = 0.0;
+	graphene_rect_t b;
+	if (app->notch_pill_area && app->notch_btn &&
+			gtk_widget_compute_bounds(app->notch_pill_area, app->notch_btn, &b)) {
+		ox = (double)b.origin.x;
+	}
+	app->notch_pointer_x = x - ox;
+	app->notch_pointer_y = y;
+	app->notch_pointer_inside = true;
+}
+
+static void on_notch_pointer_motion(GtkEventControllerMotion *ctrl, double x, double y, gpointer data) {
+	(void)ctrl;
+	struct bar_app *app = data;
+	notch_update_pointer(app, x, y);
+}
+
+static void on_notch_enter(GtkEventControllerMotion *ctrl, double x, double y, gpointer data) {
+	(void)ctrl;
+	struct bar_app *app = data;
 	app->notch_hovered = true;
-	notch_ensure_glow_tick(app);
+	notch_update_pointer(app, x, y);
+	island_cancel_leave_timer(app);
+	if (app->island_minimal_mode && app->bar_style == 1) {
+		/* Lock bar_win at 34px; launch floating 54px preview pill on island_win overlay */
+		if (!app->island_fs_hidden &&
+				(app->island_phase == ANIM_HIDDEN || app->island_phase == ANIM_CLOSING)) {
+			show_island(app, ISLAND_PILL_PREVIEW, GTK_WIDGET(app->notch_btn));
+			app->island_opened_by_hover = true;
+		}
+		return;
+	}
+	if (app->bar_style == 1 && app->island_hover_open &&
+			!app->island_fs_hidden && !app->island_pinned &&
+			app->island_phase == ANIM_HIDDEN) {
+		show_island(app, ISLAND_SINGLE_HUB, GTK_WIDGET(app->notch_btn));
+		app->island_opened_by_hover = true;
+	}
 }
 
 static void on_notch_leave(GtkEventControllerMotion *ctrl, gpointer data) {
 	(void)ctrl;
 	struct bar_app *app = data;
 	app->notch_hovered = false;
-	notch_ensure_glow_tick(app);
+	app->notch_pointer_inside = false;
+	if (app->island_minimal_mode && app->notch_pill_area) {
+		gtk_widget_queue_draw(app->notch_pill_area);
+	}
+	island_schedule_leave(app);
 }
 
 static void on_notch_clicked(GtkButton *btn, gpointer data) {
 	struct bar_app *app = data;
+	if (app->bar_style == 1 && app->island_hover_open && !app->island_minimal_mode) {
+		/* Reference: in hover mode a left click on the empty pill is inert (unless minimal mode is active). */
+		return;
+	}
+	if (di_pill_compact_mode(app) && app->notch_pointer_inside) {
+		double cw = (double)gtk_widget_get_width(app->notch_pill_area);
+		if (cw > 40.0 && app->notch_pointer_x >= cw - 90.0) {
+			if (app->notch_pointer_x < cw - 60.0) {
+				on_media_prev_clicked(NULL, app);
+			} else if (app->notch_pointer_x < cw - 30.0) {
+				on_media_playpause_clicked(NULL, app);
+			} else {
+				on_media_next_clicked(NULL, app);
+			}
+			return;
+		}
+	}
 	gtk_widget_remove_css_class(GTK_WIDGET(btn), "sb-notch-jelly");
-	gtk_widget_add_css_class(GTK_WIDGET(btn), "sb-notch-jelly");
-	g_timeout_add(860, notch_jelly_clear_cb, g_object_ref(btn));
 	toggle_island(app, ISLAND_SINGLE_HUB, GTK_WIDGET(btn));
 }
 
@@ -12198,27 +13948,80 @@ static void v2_draw_ring(cairo_t *cr, double cx, double cy, double r, double lw,
 	}
 }
 
-static void v2_draw_text_ellip(cairo_t *cr, const char *txt, double x, double y, double max_w,
-		const char *font, double r, double g, double b, double a, int align) {
+#define V2_TEXT_CACHE_N 64
+struct v2_text_cache_entry {
+	char *txt;
+	char *font;
+	double max_w;
+	PangoLayout *pl;
+	guint64 stamp;
+};
+static struct v2_text_cache_entry v2_text_cache[V2_TEXT_CACHE_N];
+static guint64 v2_text_cache_tick;
+
+/* Custom-drawn pages call this every frame; shaping each label from scratch
+ * was the main cost on text-heavy pages (long titles / CJK lyrics). Keep the
+ * PangoLayouts keyed by text + font + ellipsis width and just update them for
+ * the current cairo target. */
+static PangoLayout *v2_text_layout(cairo_t *cr, const char *txt, const char *font,
+		double max_w, int *out_pw, int *out_ph) {
+	txt = txt ? txt : "";
+	font = font ? font : "";
+	int slot = -1, oldest = 0;
+	guint64 oldest_stamp = G_MAXUINT64;
+	for (int i = 0; i < V2_TEXT_CACHE_N; i++) {
+		struct v2_text_cache_entry *e = &v2_text_cache[i];
+		if (!e->pl) { oldest = i; oldest_stamp = 0; break; }
+		if (fabs(e->max_w - max_w) < 0.01 &&
+				strcmp(e->txt, txt) == 0 && strcmp(e->font, font) == 0) {
+			slot = i;
+			break;
+		}
+		if (e->stamp < oldest_stamp) { oldest_stamp = e->stamp; oldest = i; }
+	}
+	if (slot >= 0) {
+		struct v2_text_cache_entry *e = &v2_text_cache[slot];
+		pango_cairo_update_layout(cr, e->pl);
+		e->stamp = ++v2_text_cache_tick;
+		pango_layout_get_pixel_size(e->pl, out_pw, out_ph);
+		return e->pl;
+	}
+	struct v2_text_cache_entry *e = &v2_text_cache[oldest];
+	if (e->pl) {
+		g_object_unref(e->pl);
+		g_free(e->txt);
+		g_free(e->font);
+		memset(e, 0, sizeof(*e));
+	}
 	PangoLayout *pl = pango_cairo_create_layout(cr);
 	PangoFontDescription *fd = pango_font_description_from_string(font);
 	pango_layout_set_font_description(pl, fd);
-	pango_layout_set_text(pl, txt ? txt : "", -1);
+	pango_font_description_free(fd);
+	pango_layout_set_text(pl, txt, -1);
 	if (max_w > 10.0) {
 		pango_layout_set_width(pl, (int)(max_w * PANGO_SCALE));
 		pango_layout_set_ellipsize(pl, PANGO_ELLIPSIZE_END);
 		pango_layout_set_single_paragraph_mode(pl, TRUE);
 	}
+	e->txt = g_strdup(txt);
+	e->font = g_strdup(font);
+	e->max_w = max_w;
+	e->pl = pl;
+	e->stamp = ++v2_text_cache_tick;
+	pango_layout_get_pixel_size(pl, out_pw, out_ph);
+	return pl;
+}
+
+static void v2_draw_text_ellip(cairo_t *cr, const char *txt, double x, double y, double max_w,
+		const char *font, double r, double g, double b, double a, int align) {
 	int pw = 0, ph = 0;
-	pango_layout_get_pixel_size(pl, &pw, &ph);
+	PangoLayout *pl = v2_text_layout(cr, txt, font, max_w, &pw, &ph);
 	double dx = x;
 	if (align == 1) dx = x - pw * 0.5;
 	else if (align == 2) dx = x - pw;
 	cairo_set_source_rgba(cr, r, g, b, a);
 	cairo_move_to(cr, dx, y - ph * 0.5);
 	pango_cairo_show_layout(cr, pl);
-	pango_font_description_free(fd);
-	g_object_unref(pl);
 }
 
 static void v2_draw_text(cairo_t *cr, const char *txt, double x, double y,
@@ -12231,389 +14034,3606 @@ static void v2_draw_cover_circle(cairo_t *cr, struct bar_app *app, double cx, do
 	cairo_arc(cr, cx, cy, r, 0.0, 2.0 * M_PI);
 	cairo_clip(cr);
 	if (app->media_art_tex) {
-		GdkPixbuf *pb = NULL;
-		GBytes *bytes = gdk_texture_save_to_png_bytes(app->media_art_tex);
-		if (bytes) {
-			gsize sz = 0;
-			const guint8 *data = g_bytes_get_data(bytes, &sz);
-			GInputStream *is = g_memory_input_stream_new_from_data(data, (gssize)sz, NULL);
-			pb = gdk_pixbuf_new_from_stream_at_scale(is, (int)(r * 2.0), (int)(r * 2.0), TRUE, NULL, NULL);
-			g_object_unref(is);
-			g_bytes_unref(bytes);
-		}
-		if (pb) {
-			cairo_surface_t *cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
-				gdk_pixbuf_get_width(pb), gdk_pixbuf_get_height(pb));
-			if (cs) {
-				unsigned char *dst = cairo_image_surface_get_data(cs);
-				int stride = cairo_image_surface_get_stride(cs);
-				int pw = gdk_pixbuf_get_width(pb), ph = gdk_pixbuf_get_height(pb);
-				int ps = gdk_pixbuf_get_rowstride(pb), nch = gdk_pixbuf_get_n_channels(pb);
-				const guchar *src = gdk_pixbuf_read_pixels(pb);
-				for (int y = 0; y < ph; y++) {
-					uint32_t *d = (uint32_t *)(dst + y * stride);
-					const guchar *s = src + y * ps;
-					for (int x = 0; x < pw; x++) {
-						uint8_t rr = s[x * nch], gg = s[x * nch + 1], bb = s[x * nch + 2];
-						uint8_t aa = (nch == 4) ? s[x * nch + 3] : 255;
-						d[x] = ((uint32_t)aa << 24) | ((uint32_t)(rr * aa / 255) << 16) |
-							((uint32_t)(gg * aa / 255) << 8) | (uint32_t)(bb * aa / 255);
-					}
-				}
-				cairo_surface_mark_dirty(cs);
-				cairo_set_source_surface(cr, cs, cx - pw * 0.5, cy - ph * 0.5);
-				cairo_paint(cr);
-				cairo_surface_destroy(cs);
-			}
-			g_object_unref(pb);
-		}
+		media_art_paint(cr, app, cx - r, cy - r, r * 2.0, r * 2.0, 2);
 	} else {
 		const struct m3_palette *m = &app->m3;
 		cairo_set_source_rgba(cr, m->primary[0], m->primary[1], m->primary[2], 0.35);
 		cairo_paint(cr);
-		v2_draw_text(cr, "♪", cx, cy, "Sans Bold 22",
+		v2_draw_text(cr, "󰝚", cx, cy, "JetBrainsMono Nerd Font 22",
 			m->on_surface[0], m->on_surface[1], m->on_surface[2], 0.85, 1);
 	}
 	cairo_restore(cr);
 }
 
-/* --- Feature 2: Single Dynamic Island 4-Tab Hub --- */
-static void on_hub_tab_clicked(GtkButton *btn, gpointer data) {
-	struct bar_app *app = data;
-	int idx = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "hub-tab"));
-	app->hub_active_tab = idx;
-	const char *names[4] = {"dash", "media", "perf", "weather"};
-	if (app->hub_stack && idx >= 0 && idx < 4) {
-		gtk_stack_set_visible_child_name(GTK_STACK(app->hub_stack), names[idx]);
+/* --- Feature 2: Overhauled Dynamic Island Hub (OLED Pixel Clock, BarMeters, Media & Time Tools) --- */
+
+/* 5x7 Pixel-Art Bitmap Font (modeled after quickshell-dynamic-island pixelfont.js) */
+struct di_px_glyph {
+	gunichar ch;
+	int w;
+	const char *rows[7];
+};
+
+static const struct di_px_glyph DI_PX_FONT[] = {
+	{' ', 3, {"000","000","000","000","000","000","000"}},
+	{'0', 5, {"01110","10001","10011","10101","11001","10001","01110"}},
+	{'1', 5, {"00100","01100","00100","00100","00100","00100","01110"}},
+	{'2', 5, {"01110","10001","00001","00110","01000","10000","11111"}},
+	{'3', 5, {"11111","00010","00100","00110","00001","10001","01110"}},
+	{'4', 5, {"00010","00110","01010","10010","11111","00010","00010"}},
+	{'5', 5, {"11111","10000","11110","00001","00001","10001","01110"}},
+	{'6', 5, {"00110","01000","10000","11110","10001","10001","01110"}},
+	{'7', 5, {"11111","00001","00010","00100","01000","01000","01000"}},
+	{'8', 5, {"01110","10001","10001","01110","10001","10001","01110"}},
+	{'9', 5, {"01110","10001","10001","01111","00001","00010","01100"}},
+	{':', 2, {"00","11","11","00","11","11","00"}},
+	{'.', 2, {"00","00","00","00","00","11","11"}},
+	{'-', 3, {"000","000","000","111","000","000","000"}},
+	{'*', 2, {"00","00","00","11","11","00","00"}},
+	{'%', 5, {"00000","11001","11010","00100","01011","10011","00000"}},
+	{'/', 5, {"00001","00010","00010","00100","01000","01000","10000"}},
+	{'A', 5, {"01110","10001","10001","11111","10001","10001","10001"}},
+	{'B', 5, {"11110","10001","10001","11110","10001","10001","11110"}},
+	{'C', 5, {"01110","10001","10000","10000","10000","10001","01110"}},
+	{'D', 5, {"11100","10010","10001","10001","10001","10010","11100"}},
+	{'E', 5, {"11111","10000","10000","11110","10000","10000","11111"}},
+	{'F', 5, {"11111","10000","10000","11110","10000","10000","10000"}},
+	{'G', 5, {"01110","10001","10000","10111","10001","10001","01111"}},
+	{'H', 5, {"10001","10001","10001","11111","10001","10001","10001"}},
+	{'I', 5, {"11111","00100","00100","00100","00100","00100","11111"}},
+	{'J', 5, {"00111","00010","00010","00010","00010","10010","01100"}},
+	{'K', 5, {"10001","10010","10100","11000","10100","10010","10001"}},
+	{'L', 5, {"10000","10000","10000","10000","10000","10000","11111"}},
+	{'M', 5, {"10001","11011","10101","10101","10001","10001","10001"}},
+	{'N', 5, {"10001","11001","11001","10101","10011","10011","10001"}},
+	{'O', 5, {"01110","10001","10001","10001","10001","10001","01110"}},
+	{'P', 5, {"11110","10001","10001","11110","10000","10000","10000"}},
+	{'Q', 5, {"01110","10001","10001","10001","10101","10010","01101"}},
+	{'R', 5, {"11110","10001","10001","11110","10100","10010","10001"}},
+	{'S', 5, {"01111","10000","10000","01110","00001","00001","11110"}},
+	{'T', 5, {"11111","00100","00100","00100","00100","00100","00100"}},
+	{'U', 5, {"10001","10001","10001","10001","10001","10001","01110"}},
+	{'V', 5, {"10001","10001","10001","10001","10001","01010","00100"}},
+	{'W', 5, {"10001","10001","10001","10101","10101","11011","10001"}},
+	{'X', 5, {"10001","10001","01010","00100","01010","10001","10001"}},
+	{'Y', 5, {"10001","10001","01010","00100","00100","00100","00100"}},
+	{'Z', 5, {"11111","00001","00010","00100","01000","10000","11111"}},
+	{0x00C7, 5, {"01110","10001","10000","10000","10001","01110","00100"}}, /* Ç */
+	{0x011E, 5, {"01010","00000","01110","10000","10111","10001","01110"}}, /* Ğ */
+	{0x0130, 5, {"00100","00000","11111","00100","00100","00100","11111"}}, /* İ */
+	{0x00D6, 5, {"01010","00000","01110","10001","10001","10001","01110"}}, /* Ö */
+	{0x015E, 5, {"01111","10000","01110","00001","11110","00100","01100"}}, /* Ş */
+	{0x00DC, 5, {"01010","00000","10001","10001","10001","10001","01110"}}, /* Ü */
+	{0x00B7, 2, {"00","00","00","11","11","00","00"}}, /* · */
+	{0x00B0, 3, {"111","101","111","000","000","000","000"}}, /* ° */
+};
+
+static const struct di_px_glyph *di_find_glyph(gunichar ch) {
+	if (ch >= 'a' && ch <= 'z') ch = ch - 'a' + 'A';
+	else if (ch == 0x00E7) ch = 0x00C7; /* ç */
+	else if (ch == 0x011F) ch = 0x011E; /* ğ */
+	else if (ch == 0x0131) ch = 'I'; /* ı */
+	else if (ch == 0x00F6) ch = 0x00D6; /* ö */
+	else if (ch == 0x015F) ch = 0x015E; /* ş */
+	else if (ch == 0x00FC) ch = 0x00DC; /* ü */
+	size_t n = sizeof(DI_PX_FONT) / sizeof(DI_PX_FONT[0]);
+	for (size_t i = 0; i < n; i++) {
+		if (DI_PX_FONT[i].ch == ch) return &DI_PX_FONT[i];
 	}
-	if (app->island_page != ISLAND_SINGLE_HUB) {
-		show_island(app, ISLAND_SINGLE_HUB, GTK_WIDGET(btn));
-	}
-	for (int i = 0; i < 4; i++) {
-		if (app->hub_tab_btns[i]) {
-			if (i == idx) gtk_widget_add_css_class(app->hub_tab_btns[i], "hub-tab-active");
-			else gtk_widget_remove_css_class(app->hub_tab_btns[i], "hub-tab-active");
-		}
-	}
-	sync_hub_global_tabs(app, ISLAND_SINGLE_HUB);
-	if (idx == 0 || idx == 1) {
-		start_media_eq_capture(app);
-		if (app->hub_stack && app->hub_anim_tick == 0) {
-			app->eq_last_us = 0;
-			app->hub_anim_tick = gtk_widget_add_tick_callback(
-				app->hub_stack, on_media_eq_tick, app, NULL);
-		}
-		if (idx == 1 && app->hub_media_area) gtk_widget_queue_draw(app->hub_media_area);
-	}
-	if (idx == 2) poll_ext_telemetry(app);
-	if (idx == 3) fetch_weather_async(app, false);
+	return &DI_PX_FONT[0];
 }
 
-static void on_hub_dash_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
+static double di_px_text_width(const char *s, double cell, double gap, int tracking) {
+	if (!s || !s[0]) return 0.0;
+	int cols = 0;
+	const char *p = s;
+	while (*p) {
+		gunichar ch = g_utf8_get_char(p);
+		p = g_utf8_next_char(p);
+		cols += di_find_glyph(ch)->w;
+		if (*p) cols += tracking;
+	}
+	return (cols > 0) ? (cols * cell + (cols - 1) * gap) : 0.0;
+}
+
+static void di_draw_px_cell(cairo_t *cr, double x, double y, double cell, double cr_r) {
+	cairo_rounded_rect(cr, x, y, cell, cell, cr_r);
+	cairo_fill(cr);
+}
+
+static void di_draw_px_glyph_roll(cairo_t *cr, double x, double y, gunichar old_ch, gunichar new_ch,
+		double roll_t, double cell, double gap, bool draw_dormant,
+		double r, double g, double b, double a) {
+	const struct di_px_glyph *go = di_find_glyph(old_ch);
+	const struct di_px_glyph *gn = di_find_glyph(new_ch);
+	double step = cell + gap;
+	double gw = gn->w * step - gap;
+	double gh = 7.0 * step - gap;
+	double rad = fmax(0.8, cell * 0.22);
+
+	/* Dormant LED matrix backdrop */
+	if (draw_dormant) {
+		cairo_set_source_rgba(cr, 0.125, 0.125, 0.138, 0.92);
+		for (int row = 0; row < 7; row++) {
+			for (int col = 0; col < gn->w; col++) {
+				di_draw_px_cell(cr, x + col * step, y + row * step, cell, rad);
+			}
+		}
+	}
+
+	double t = clamp_d(roll_t, 0.0, 1.0);
+	double ease = 1.0 - pow(1.0 - t, 3.0); /* OutCubic vertical roll */
+	double total_shift = 8.0 * step;
+
+	cairo_save(cr);
+	cairo_rectangle(cr, x - 1.0, y - 1.0, gw + 2.0, gh + 2.0);
+	cairo_clip(cr);
+
+	if (t < 0.999 && old_ch != new_ch) {
+		/* Outgoing glyph slides up */
+		double oy = y - ease * total_shift;
+		double oa = a * (1.0 - ease * 0.65);
+		cairo_set_source_rgba(cr, r, g, b, oa);
+		for (int row = 0; row < 7; row++) {
+			for (int col = 0; col < go->w; col++) {
+				if (go->rows[row][col] == '1') {
+					di_draw_px_cell(cr, x + col * step, oy + row * step, cell, rad);
+				}
+			}
+		}
+		/* Incoming glyph rolls in from below */
+		double ny = y + (1.0 - ease) * total_shift;
+		cairo_set_source_rgba(cr, r, g, b, a);
+		for (int row = 0; row < 7; row++) {
+			for (int col = 0; col < gn->w; col++) {
+				if (gn->rows[row][col] == '1') {
+					di_draw_px_cell(cr, x + col * step, ny + row * step, cell, rad);
+				}
+			}
+		}
+	} else {
+		cairo_set_source_rgba(cr, r, g, b, a);
+		for (int row = 0; row < 7; row++) {
+			for (int col = 0; col < gn->w; col++) {
+				if (gn->rows[row][col] == '1') {
+					di_draw_px_cell(cr, x + col * step, y + row * step, cell, rad);
+				}
+			}
+		}
+	}
+	cairo_restore(cr);
+}
+
+static void di_draw_px_text(cairo_t *cr, double x, double y, const char *s,
+		double cell, double gap, int tracking, bool draw_dormant,
+		double r, double g, double b, double a, int align) {
+	if (!s || !s[0]) return;
+	double tw = di_px_text_width(s, cell, gap, tracking);
+	double cx = x;
+	if (align == 1) cx = x - tw * 0.5;
+	else if (align == 2) cx = x - tw;
+	double step = cell + gap;
+	const char *p = s;
+	while (*p) {
+		gunichar ch = g_utf8_get_char(p);
+		p = g_utf8_next_char(p);
+		const struct di_px_glyph *gl = di_find_glyph(ch);
+		di_draw_px_glyph_roll(cr, cx, y, ch, ch, 1.0, cell, gap, draw_dormant, r, g, b, a);
+		cx += (gl->w + tracking) * step;
+	}
+}
+
+/* --- V100 5x7 LED Dot-Matrix Badge (About page) --- */
+static gboolean on_about_v100_badge_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer data) {
+	struct bar_app *app = data;
+	if (!app || !widget || !gtk_widget_get_mapped(widget)) {
+		if (app) {
+			app->about_v100_sweep = 1.0;
+			app->about_v100_tick = 0;
+		}
+		return G_SOURCE_REMOVE;
+	}
+	gint64 now_us = clock ? gdk_frame_clock_get_frame_time(clock) : g_get_monotonic_time();
+	if (app->about_v100_start_us <= 0) app->about_v100_start_us = now_us;
+	double elapsed = (double)(now_us - app->about_v100_start_us) * 1e-6;
+	const double dur = 1.35;
+	if (elapsed >= dur) {
+		app->about_v100_sweep = 1.0;
+		app->about_v100_tick = 0;
+		gtk_widget_queue_draw(widget);
+		return G_SOURCE_REMOVE; /* Zero idle CPU wakeups once sweep settles */
+	}
+	app->about_v100_sweep = clamp_d(elapsed / dur, 0.0, 1.0);
+	gtk_widget_queue_draw(widget);
+	return G_SOURCE_CONTINUE;
+}
+
+static void about_v100_trigger_sweep(struct bar_app *app) {
+	if (!app || !app->about_v100_badge) return;
+	app->about_v100_sweep = 0.0;
+	app->about_v100_start_us = 0;
+	if (app->about_v100_tick == 0) {
+		app->about_v100_tick = gtk_widget_add_tick_callback(
+			app->about_v100_badge, on_about_v100_badge_tick, app, NULL);
+	}
+	gtk_widget_queue_draw(app->about_v100_badge);
+}
+
+static void on_about_v100_badge_enter(GtkEventControllerMotion *ctrl, double x, double y, gpointer data) {
+	(void)ctrl; (void)x; (void)y;
+	struct bar_app *app = data;
+	if (app && app->about_v100_tick == 0) about_v100_trigger_sweep(app);
+}
+
+static void on_about_v100_badge_pressed(GtkGestureClick *gesture, int n_press, double x, double y, gpointer data) {
+	(void)gesture; (void)n_press; (void)x; (void)y;
+	about_v100_trigger_sweep((struct bar_app *)data);
+}
+
+static void on_about_v100_badge_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
 	(void)area;
 	struct bar_app *app = data;
-	const struct m3_palette *m = &app->m3;
-	const double *bg = m->surface_container;
-	const double *fg = m->on_surface;
-	const double *mut = m->on_surface_variant;
-	const double *pri = m->primary;
+	if (!app || w < 20 || h < 16) return;
 
-	double gap = 10.0;
-	double top_h = 84.0;
-	double r_w = 196.0;
-	double l_w = (double)w - r_w - gap;
-
-	/* Top-left Weather card */
-	double w_card_w = l_w * 0.42;
-	cairo_rounded_rect(cr, 0, 0, w_card_w, top_h, 16.0);
-	cairo_set_source_rgba(cr, bg[0], bg[1], bg[2], 0.92);
-	cairo_fill(cr);
-	v2_draw_text(cr, "☀", 38, top_h * 0.5, "Sans 28", pri[0], pri[1], pri[2], 0.95, 1);
-	char tbuf[32];
-	if (app->weather_loaded) snprintf(tbuf, sizeof(tbuf), "%d°C", app->weather_temp_c);
-	else snprintf(tbuf, sizeof(tbuf), "--°C");
-	v2_draw_text(cr, tbuf, 80, top_h * 0.42, "JetBrainsMono Nerd Font Bold 20", fg[0], fg[1], fg[2], 1.0, 0);
-	v2_draw_text(cr, app->weather_desc[0] ? app->weather_desc : "Clear", 80, top_h * 0.72,
-		"Sans 11", mut[0], mut[1], mut[2], 0.9, 0);
-
-	/* Top-middle User & Uptime card */
-	double u_x = w_card_w + gap;
-	double u_w = l_w - w_card_w - gap;
-	cairo_rounded_rect(cr, u_x, 0, u_w, top_h, 16.0);
-	cairo_set_source_rgba(cr, bg[0], bg[1], bg[2], 0.92);
-	cairo_fill(cr);
-	const char *user = g_get_user_name();
-	v2_draw_text(cr, user ? user : "user", u_x + 18, 28, "Sans Bold 14", fg[0], fg[1], fg[2], 1.0, 0);
-	long hrs = app->uptime_sec / 3600;
-	long mins = (app->uptime_sec % 3600) / 60;
-	char upbuf[64];
-	snprintf(upbuf, sizeof(upbuf), TR("已运行 %ld 小时 %ld 分钟", "up %ldh %ldm"), hrs, mins);
-	v2_draw_text(cr, upbuf, u_x + 18, 56, "Sans 11.5", mut[0], mut[1], mut[2], 0.92, 0);
-
-	/* Bottom-left Clock + Calendar */
-	double bot_y = top_h + gap;
-	double bot_h = (double)h - bot_y;
-	double cal_w = l_w - 78.0 - gap;
-	cairo_rounded_rect(cr, 0, bot_y, cal_w, bot_h, 16.0);
-	cairo_set_source_rgba(cr, bg[0], bg[1], bg[2], 0.92);
+	const double rad = 12.0;
+	/* Recessed OLED capsule */
+	cairo_rounded_rect(cr, 0.5, 0.5, (double)w - 1.0, (double)h - 1.0, rad);
+	cairo_set_source_rgba(cr, 0.048, 0.048, 0.056, 0.94);
 	cairo_fill(cr);
 
+	/* Subtle border that gently brightens during sweep */
+	double t = clamp_d(app->about_v100_sweep, 0.0, 1.0);
+	bool sweeping = (t < 0.999);
+	double env = sweeping ? sin(t * M_PI) : 0.0;
+	cairo_rounded_rect(cr, 0.5, 0.5, (double)w - 1.0, (double)h - 1.0, rad);
+	cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.095 + 0.14 * env);
+	cairo_set_line_width(cr, 1.0);
+	cairo_stroke(cr);
+
+	/* 5x7 dot-matrix "V100" centered inside the capsule */
+	const char *label = "V100";
+	const double cell = 3.2;
+	const double gap = 1.1;
+	const int tracking = 1;
+	const double step = cell + gap;
+	const double cell_r = fmax(0.7, cell * 0.24);
+	double tw = di_px_text_width(label, cell, gap, tracking);
+	double th = 7.0 * step - gap;
+	double x0 = ((double)w - tw) * 0.5;
+	double y0 = ((double)h - th) * 0.5;
+
+	/* Diagonal sweep band center (0..1 across badge width + slant) */
+	double ease_t = 1.0 - pow(1.0 - t, 2.2);
+	double sweep_pos = -0.35 + ease_t * 1.70;
+
+	cairo_save(cr);
+	cairo_rounded_rect(cr, 1.0, 1.0, (double)w - 2.0, (double)h - 2.0, rad - 0.5);
+	cairo_clip(cr);
+
+	double cx = x0;
+	const char *p = label;
+	while (*p) {
+		gunichar ch = g_utf8_get_char(p);
+		p = g_utf8_next_char(p);
+		const struct di_px_glyph *gl = di_find_glyph(ch);
+		for (int row = 0; row < 7; row++) {
+			for (int col = 0; col < gl->w; col++) {
+				double dx = cx + col * step;
+				double dy = y0 + row * step;
+				bool lit = (gl->rows[row][col] == '1');
+				double band = 0.0;
+				if (sweeping) {
+					double u = ((dx - x0) / fmax(1.0, tw)) + ((dy - y0) / fmax(1.0, th)) * 0.28;
+					double dist = fabs(u - sweep_pos);
+					band = clamp_d(1.0 - dist / 0.24, 0.0, 1.0);
+					band = band * band * (3.0 - 2.0 * band);
+				}
+				if (lit) {
+					double br = 0.90 + 0.10 * band;
+					double bg = 0.91 + 0.09 * band;
+					double bb = 0.94 + 0.06 * band;
+					double ba = 0.88 + 0.12 * band;
+					if (band > 0.12) {
+						cairo_set_source_rgba(cr, 0.95, 0.97, 1.0, 0.22 * band);
+						di_draw_px_cell(cr, dx - 1.1, dy - 1.1, cell + 2.2, cell_r + 0.7);
+					}
+					cairo_set_source_rgba(cr, br, bg, bb, ba);
+				} else {
+					/* Dormant matrix cells softly wake up as sweep glides across */
+					cairo_set_source_rgba(cr, 0.18 + 0.20 * band, 0.18 + 0.22 * band,
+						0.21 + 0.24 * band, 0.58 + 0.30 * band);
+				}
+				di_draw_px_cell(cr, dx, dy, cell, cell_r);
+			}
+		}
+		cx += (gl->w + tracking) * step;
+	}
+	cairo_restore(cr);
+}
+
+/* Rounded album cover helper for Media tab */
+static void di_draw_cover_rounded(cairo_t *cr, struct bar_app *app, double x, double y, double sz, double r) {
+	cairo_save(cr);
+	cairo_rounded_rect(cr, x, y, sz, sz, r);
+	cairo_clip(cr);
+	if (app->media_art_tex) {
+		media_art_paint(cr, app, x, y, sz, sz, 0);
+	} else {
+		cairo_set_source_rgba(cr, 0.11, 0.11, 0.13, 1.0);
+		cairo_paint(cr);
+		v2_draw_text(cr, "󰝚", x + sz * 0.5, y + sz * 0.5, "JetBrainsMono Nerd Font 30", 0.55, 0.55, 0.60, 0.9, 1);
+	}
+	cairo_restore(cr);
+	/* Crisp subtle hairline rim */
+	cairo_rounded_rect(cr, x + 0.5, y + 0.5, sz - 1.0, sz - 1.0, r);
+	cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.10);
+	cairo_set_line_width(cr, 1.0);
+	cairo_stroke(cr);
+}
+
+/* 3-Column 20-Segment Interactive Vertical BarMeter (VOL / BRT / MIC) */
+static void di_apply_meter_value(struct bar_app *app, int idx, double frac, bool force_cmd) {
+	int pct = (int)lround(clamp_d(frac, 0.0, 1.0) * 100.0);
+	gint64 now_us = g_get_monotonic_time();
+	bool send_cmd = force_cmd || (now_us - app->di_meter_last_cmd_us >= 45000LL);
+	if (idx == 0) {
+		app->cur_vol_pct = pct;
+		app->di_meter_tgt[0] = (double)pct / 100.0;
+		app->di_meter_val[0] = app->di_meter_tgt[0];
+		if (pct > 0 && app->cur_vol_muted) {
+			app->cur_vol_muted = false;
+			const char *const um[] = {"wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0", NULL};
+			run_fire_and_forget(um);
+		}
+		if (send_cmd) {
+			app->di_meter_last_cmd_us = now_us;
+			char ps[16];
+			snprintf(ps, sizeof(ps), "%d%%", pct);
+			const char *const argv[] = {"wpctl", "set-volume", "-l", "1.5", "@DEFAULT_AUDIO_SINK@", ps, NULL};
+			run_fire_and_forget(argv);
+			if (app->vol_lbl) gtk_label_set_text(GTK_LABEL(app->vol_lbl), ps);
+		}
+	} else if (idx == 1) {
+		app->cur_brt_pct = pct;
+		app->di_meter_tgt[1] = (double)pct / 100.0;
+		app->di_meter_val[1] = app->di_meter_tgt[1];
+		if (send_cmd) {
+			app->di_meter_last_cmd_us = now_us;
+			char ps[16];
+			snprintf(ps, sizeof(ps), "%d%%", pct < 5 ? 5 : pct);
+			const char *const argv[] = {"brightnessctl", "set", ps, NULL};
+			run_fire_and_forget(argv);
+		}
+	} else if (idx == 2) {
+		app->cur_mic_pct = pct;
+		app->di_meter_tgt[2] = (double)pct / 100.0;
+		app->di_meter_val[2] = app->di_meter_tgt[2];
+		if (pct > 0 && app->cur_mic_muted) {
+			app->cur_mic_muted = false;
+			const char *const um[] = {"wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "0", NULL};
+			run_fire_and_forget(um);
+		}
+		if (send_cmd) {
+			app->di_meter_last_cmd_us = now_us;
+			char ps[16];
+			snprintf(ps, sizeof(ps), "%d%%", pct);
+			const char *const argv[] = {"wpctl", "set-volume", "-l", "1.5", "@DEFAULT_AUDIO_SOURCE@", ps, NULL};
+			run_fire_and_forget(argv);
+		}
+	}
+	if (app->hub_dash_area) gtk_widget_queue_draw(app->hub_dash_area);
+	if (app->hub_media_area) gtk_widget_queue_draw(app->hub_media_area);
+}
+
+static void di_draw_barmeters(cairo_t *cr, struct bar_app *app, double rx, double ry, double rw, double rh) {
+	app->di_meter_rx = rx;
+	app->di_meter_ry = ry;
+	app->di_meter_rw = rw;
+	app->di_meter_rh = rh;
+
+	/* Dark rounded meter card, as in the reference's right-hand rail. */
+	cairo_rounded_rect(cr, rx, ry, rw, rh, 20.0);
+	cairo_set_source_rgba(cr, 0.045, 0.045, 0.045, 0.96);
+	cairo_fill(cr);
+	cairo_rounded_rect(cr, rx + 0.5, ry + 0.5, rw - 1.0, rh - 1.0, 20.0);
+	cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.08);
+	cairo_set_line_width(cr, 1.0);
+	cairo_stroke(cr);
+
+	const char *lbls[3] = {
+		"VOL", "BRT", "MIC"
+	};
+	const char *icons_on[3]  = { "󰕾", "󰃠", "󰍬" };
+	const char *icons_off[3] = { "󰝟", "󰃠", "󰍭" };
+	bool muted[3] = { app->cur_vol_muted, false, app->cur_mic_muted };
+
+	double pad_x = 18.0;
+	double col_w = (rw - pad_x * 2.0) / 3.0;
+	double bar_w = 28.0;
+	double bar_top = ry + 30.0;
+	double bar_h = 156.0;
+	double bar_bot = bar_top + bar_h;
+	const int segs = 20;
+	double seg_gap = 3.0;
+	double seg_h = (bar_h - (segs - 1) * seg_gap) / (double)segs;
+	double shim = 0.5 + 0.5 * sin(app->di_shimmer_phase * 2.2);
+
+	for (int c = 0; c < 3; c++) {
+		double cx = rx + pad_x + col_w * (c + 0.5);
+		double bx = cx - bar_w * 0.5;
+		bool is_drag = (app->di_meter_drag_idx == c);
+		v2_draw_text(cr, lbls[c], cx, ry + 17.0, "JetBrainsMono Nerd Font Bold 7.5",
+			is_drag ? 0.96 : 0.58, is_drag ? 0.96 : 0.58, is_drag ? 0.96 : 0.58, 0.95, 1);
+
+		double val = muted[c] ? 0.0 : clamp_d(app->di_meter_val[c], 0.0, 1.0);
+		int lit = (int)lround(val * segs);
+		if (val > 0.01 && lit < 1) lit = 1;
+
+		for (int s = 0; s < segs; s++) {
+			/* s=0 is bottom, s=segs-1 is top */
+			double sy = bar_bot - (s + 1) * seg_h - s * seg_gap;
+			bool on = (s < lit);
+			bool is_lead = on && (s == lit - 1);
+			cairo_rounded_rect(cr, bx, sy, bar_w, seg_h, fmin(2.5, seg_h * 0.45));
+			if (on) {
+				double lum = is_lead ? (0.84 + 0.16 * shim) : 0.94;
+				double alpha = is_lead ? (0.78 + 0.22 * shim) : 0.96;
+				if (is_drag) {
+					cairo_set_source_rgba(cr, 0.98, 0.98, 0.98, 1.0);
+				} else {
+					cairo_set_source_rgba(cr, lum, lum, lum, alpha);
+				}
+			} else {
+				if (c == 2 && app->mic_active && !app->cur_mic_muted) {
+					/* Live mic: breathe the dark segments instead of using a
+					 * colour accent. */
+					double a = 0.16 + 0.07 * (0.5 + 0.5 * sin(app->di_shimmer_phase * 1.6));
+					cairo_set_source_rgba(cr, a, a, a, 0.95);
+				} else {
+					cairo_set_source_rgba(cr, 0.16, 0.16, 0.16, 0.95);
+				}
+			}
+			cairo_fill(cr);
+		}
+
+		/* Bottom mute/toggle icon button */
+		double iy = ry + 220.0;
+		v2_draw_text(cr, muted[c] ? icons_off[c] : icons_on[c], cx, iy,
+			"JetBrainsMono Nerd Font 12.5",
+			muted[c] ? 0.46 : 0.86, muted[c] ? 0.46 : 0.86,
+			muted[c] ? 0.46 : 0.86, 0.96, 1);
+	}
+}
+
+static bool di_meter_handle_point(struct bar_app *app, double x, double y, bool is_press) {
+	double rx = app->di_meter_rx, ry = app->di_meter_ry;
+	double rw = app->di_meter_rw, rh = app->di_meter_rh;
+	if (rw < 40.0 || rh < 40.0) return false;
+	if (is_press) {
+		if (x < rx || x > rx + rw || y < ry || y > ry + rh) return false;
+		double pad_x = 18.0;
+		double col_w = (rw - pad_x * 2.0) / 3.0;
+		int col = (int)((x - (rx + pad_x)) / col_w);
+		if (col < 0) col = 0;
+		if (col > 2) col = 2;
+		/* Bottom icon click -> toggle mute / brightness cycle */
+		if (y >= ry + 204.0) {
+			app->di_meter_drag_idx = -1;
+			if (col == 0) {
+				on_audio_mute_clicked(NULL, app);
+			} else if (col == 1) {
+				int nxt = (app->cur_brt_pct > 75) ? 50 : (app->cur_brt_pct > 30 ? 20 : 100);
+				di_apply_meter_value(app, 1, (double)nxt / 100.0, true);
+			} else {
+				app->cur_mic_muted = !app->cur_mic_muted;
+				const char *const argv[] = {"wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle", NULL};
+				run_fire_and_forget(argv);
+			}
+			if (app->hub_dash_area) gtk_widget_queue_draw(app->hub_dash_area);
+			if (app->hub_media_area) gtk_widget_queue_draw(app->hub_media_area);
+			return true;
+		}
+		app->di_meter_drag_idx = col;
+	}
+	if (app->di_meter_drag_idx >= 0 && app->di_meter_drag_idx <= 2) {
+		double bar_top = ry + 30.0;
+		double bar_bot = ry + 186.0;
+		double frac = clamp_d((bar_bot - y) / fmax(1.0, bar_bot - bar_top), 0.0, 1.0);
+		di_apply_meter_value(app, app->di_meter_drag_idx, frac, is_press);
+		return true;
+	}
+	return false;
+}
+
+static void on_di_meter_drag_begin(GtkGestureDrag *g, double sx, double sy, gpointer data) {
+	(void)g;
+	struct bar_app *app = data;
+	if (app->media_panel_mode == 1) {
+		app->di_meter_drag_idx = -1;
+		di_mixer_press(app, sx, sy);
+		return;
+	}
+	if (app->media_panel_mode == 0 && di_media_seek_press(app, sx, sy)) {
+		app->di_meter_drag_idx = -1;
+		return;
+	}
+	if (app->media_panel_mode != 0) return;
+	app->di_meter_drag_idx = -1;
+	di_meter_handle_point(app, sx, sy, true);
+}
+
+static void on_di_meter_drag_update(GtkGestureDrag *g, double ox, double oy, gpointer data) {
+	struct bar_app *app = data;
+	if (app->media_panel_mode == 1) {
+		double sx = 0.0, sy = 0.0;
+		gtk_gesture_drag_get_start_point(g, &sx, &sy);
+		(void)sy;
+		di_mixer_drag(app, sx + ox);
+		return;
+	}
+	if (app->media_seek_drag) {
+		double sx = 0.0, sy = 0.0;
+		gtk_gesture_drag_get_start_point(g, &sx, &sy);
+		(void)sy;
+		di_media_seek_update(app, sx + ox);
+		return;
+	}
+	if (app->media_panel_mode != 0) return;
+	if (app->di_meter_drag_idx < 0) return;
+	double sx = 0.0, sy = 0.0;
+	gtk_gesture_drag_get_start_point(g, &sx, &sy);
+	di_meter_handle_point(app, sx + ox, sy + oy, false);
+}
+
+static void on_di_meter_drag_end(GtkGestureDrag *g, double ox, double oy, gpointer data) {
+	(void)ox;
+	struct bar_app *app = data;
+	if (app->media_panel_mode == 1) {
+		di_mixer_drag_end(app);
+		return;
+	}
+	if (app->media_panel_mode != 0) return;
+	if (app->media_seek_drag) {
+		double sx = 0.0, sy = 0.0;
+		gtk_gesture_drag_get_start_point(g, &sx, &sy);
+		(void)sy;
+		di_media_seek_release(app, sx + ox);
+		return;
+	}
+	if (app->di_meter_drag_idx >= 0) {
+		double sx = 0.0, sy = 0.0;
+		gtk_gesture_drag_get_start_point(g, &sx, &sy);
+		double bar_top = app->di_meter_ry + 30.0;
+		double bar_bot = app->di_meter_ry + 186.0;
+		double frac = clamp_d((bar_bot - (sy + oy)) / fmax(1.0, bar_bot - bar_top), 0.0, 1.0);
+		di_apply_meter_value(app, app->di_meter_drag_idx, frac, true);
+	}
+	app->di_meter_drag_idx = -1;
+	if (app->hub_dash_area) gtk_widget_queue_draw(app->hub_dash_area);
+	if (app->hub_media_area) gtk_widget_queue_draw(app->hub_media_area);
+}
+
+static bool di_pill_is_minimal_compact(const struct bar_app *app) {
+	return app && app->bar_style == 1 && app->island_minimal_mode;
+}
+
+static void send_bar_inset_ipc(struct bar_app *app, int target_h) {
+	if (!app) return;
+	if (target_h < 28) target_h = 28;
+	char cmd[48];
+	snprintf(cmd, sizeof(cmd), "BAR_INSET %d\n", target_h);
+	ipc_send(app, cmd);
+}
+
+static void sync_bar_win_height(struct bar_app *app, int target_h) {
+	if (!app || !app->bar_win) return;
+	if (target_h < 28) target_h = 28;
+	if (app->bar_cur_h == target_h) return;
+	app->bar_cur_h = target_h;
+	int bw = gtk_widget_get_width(app->bar_win);
+	if (bw < 640) bw = (app->out_w > 640) ? app->out_w : 1260;
+	gtk_widget_set_size_request(app->bar_win, -1, target_h);
+	gtk_window_set_default_size(GTK_WINDOW(app->bar_win), bw, target_h);
+	gtk_widget_queue_resize(app->bar_win);
+	send_bar_inset_ipc(app, target_h);
+}
+
+static void sync_bar_input_region(struct bar_app *app) {
+	if (!app || !app->bar_win || app->bar_style != 1) return;
+	int bw = gtk_widget_get_width(app->bar_win);
+	if (bw < 64) bw = (app->out_w > 64) ? app->out_w : 1260;
+	int pw = (app->pill_cur_w > 40.0) ? (int)lround(app->pill_cur_w) : di_pill_target_width(app);
+	int ph = (app->pill_cur_h > 16.0) ? (int)lround(app->pill_cur_h) : di_pill_target_height(app);
+	int top_m = di_pill_is_minimal_compact(app) ? 4 : 8;
+	int px = (bw - pw) / 2;
+	int py = top_m;
+	if (app->notch_btn && gtk_widget_get_visible(app->notch_btn)) {
+		graphene_rect_t b;
+		if (gtk_widget_compute_bounds(app->notch_btn, app->bar_win, &b) &&
+				b.size.width > 20.0f && b.size.height > 12.0f) {
+			px = (int)floor((double)b.origin.x);
+			py = (int)floor((double)b.origin.y);
+			pw = (int)ceil((double)b.size.width);
+			ph = (int)ceil((double)b.size.height);
+		}
+	}
+	/* Small 2px cushion around the capsule; rest of the top bar passes clicks through */
+	update_surface_input_rect(app->bar_win, px - 2, (py > 2) ? (py - 2) : 0, pw + 4, ph + 4);
+}
+
+static void on_hub_pin_clicked(GtkButton *btn, gpointer data) {
+	(void)btn;
+	struct bar_app *app = data;
+	app->island_minimal_mode = !app->island_minimal_mode;
+	app->island_pinned = app->island_minimal_mode;
+	sync_hub_global_tabs(app, app->island_page);
+	ref_chip_set_active(app->hub_pin_chip, app->island_minimal_mode);
+	if (app->island_minimal_mode) {
+		/* Collapse smoothly into a sleek time-only single capsule pill with fade-in clock */
+		if (app->notch_btn) gtk_widget_add_css_class(app->notch_btn, "sb-notch-minimal");
+		sync_bar_win_height(app, 34);
+		send_bar_inset_ipc(app, 34);
+		hide_island(app);
+	} else {
+		if (app->notch_btn) gtk_widget_remove_css_class(app->notch_btn, "sb-notch-minimal");
+		sync_bar_win_height(app, 62);
+		send_bar_inset_ipc(app, 62);
+	}
+	sync_bar_input_region(app);
+	if (app->notch_pill_area) {
+		gtk_widget_queue_draw(app->notch_pill_area);
+	}
+}
+
+static void on_hub_close_clicked(GtkButton *btn, gpointer data) {
+	(void)btn;
+	struct bar_app *app = data;
+	hide_island(app);
+}
+
+/* Reference: right-clicking the open island closes it. Only the hub itself
+ * (cards have their own dismiss/answer paths). */
+static void on_island_right_click(GtkGestureClick *gesture, int n_press,
+		double x, double y, gpointer data) {
+	(void)gesture; (void)n_press; (void)x; (void)y;
+	struct bar_app *app = data;
+	if (!app) return;
+	if (app->island_page == ISLAND_SINGLE_HUB || app->island_page == ISLAND_PILL_PREVIEW) hide_island(app);
+}
+
+static bool di_pill_compact_mode(const struct bar_app *app) {
+	return app && app->bar_style == 1 && !app->island_hover_open &&
+		app->island_compact_controls && app->media_available && app->media_track_str[0];
+}
+
+/* Reference-like collapsed widths. Kept in one place so the bar pill, the
+ * morphing overlay's start rect and the collapse target always agree. */
+static int di_pill_preview_width(const struct bar_app *app) {
+	if (!app) return 340;
+	if (di_pill_compact_mode(app)) return 430;
+	if (app->di_timer_alert) return 270;
+	if (app->di_timer_running || app->di_focus_running) return 280;
+	if (app->media_available && app->media_track_str[0]) return 540;
+	return 340;
+}
+
+static int di_pill_target_width(const struct bar_app *app) {
+	if (!app) return 340;
+	if (app->island_minimal_mode) return 102;
+	return di_pill_preview_width(app);
+}
+
+static int di_pill_target_height(const struct bar_app *app) {
+	if (!app) return 54;
+	if (app->island_minimal_mode) return 28;
+	return 54;
+}
+
+/* ==========================================================================
+ * Collapsed pill (收起态胶囊) — grayscale redesign modelled on the reference
+ * quickshell-dynamic-island compactLayer. The button CSS paints the capsule
+ * background; this renderer only draws the spectrum bed, the content row and
+ * the grayscale alert pulse on top of it.
+ *
+ * Geometry (the drawing area is the pill content area; designed for h = 54,
+ * tolerates h = 34 by shrinking cover/clock and dropping the date strip):
+ *   - Media regular (media present, not compact, no timer):
+ *       centred row: [28x28 cover r9, pulse ring while playing]
+ *         [14px semibold title, ellipsized at 210px] [1x24 sep]
+ *         [5x7 pixel clock HH:MM, cell 2 gap 1] [1x24 sep]
+ *         [battery icon + pct] [mic] [camera] (+2.5px underline when active)
+ *       A 48-bar mirrored CAVA ribbon (base .03 + amp*.27*.66, floor 2, bars
+ *       capped at 5px wide, peak h-24, Gaussian-centred so only the middle
+ *       ~160px is prominent and the ends fade to a quiet baseline) sits
+ *       behind the row while playing.
+ *   - Idle (no media): centred [pixel clock HH:MM, cell 2.2 gap 1, over a
+ *       small date strip] [1x24 sep] [battery] [mic] [camera].
+ *   - Compact player (di_pill_compact_mode()):
+ *       cover x=16 (28x28 r9); title from x=56, max width w-150;
+ *       transport buttons centred at w-74 (prev), w-46 (play, 30x30 white
+ *       rounded-10 disc with a dark glyph), w-18 (next);
+ *       bottom progress line x 18..w-18, y = h-6, 2px high (track .14, fill .92).
+ *       on_notch_clicked hit zones: [w-90,w-60) prev, [w-60,w-30) play/pause,
+ *       [w-30,w) next.  (Buttons and hit zones never overlap the title.)
+ *   - Timer / focus: grayscale time capsule (r10, h28, light gray fill and
+ *       stroke, timer/focus icon + pixel countdown cell 2 gap 1 + draining
+ *       bottom progress line) occupying the clock position. Media cover/title
+ *       are kept only when the pill is wide enough; capsule + indicators are
+ *       the last things dropped.
+ *   - Alert (di_timer_alert): the whole capsule pulses in grayscale (rounded
+ *       to the CSS radius, no red) and a centred badge shows a bell plus
+ *       "时间到!" / "TIME'S UP!".
+ *   - Pinned: a small 2.4px dot in the left cap when there is room.
+ *
+ * Colour rule: every value is neutral gray (r == g == b). No green, red,
+ * yellow or blue accents anywhere — battery, timer, mic and camera included.
+ * ========================================================================== */
+
+#define DI_PILL_INK 0.965
+#define DI_PILL_ICON_OFF 0.52
+#define DI_PILL_LINE_A 0.20
+#define DI_PILL_TRACK_A 0.14
+#define DI_PILL_DATE 0.56
+#define DI_PILL_IDLE_CELL 2.2
+#define DI_PILL_IDLE_GAP 1.0
+#define DI_PILL_DATE_CELL 1.0
+#define DI_PILL_DATE_GAP 0.6
+#define DI_PILL_ICON_SLOT 17.0
+#define DI_PILL_ICON_GAP 9.0
+#define DI_PILL_BAT_W 9.0
+#define DI_PILL_BAT_GAP 5.0
+#define DI_PILL_TITLE_FONT "Bricolage Grotesque SemiBold 10.5"  /* ~14px */
+#define DI_PILL_TITLE_FONT_SM "Bricolage Grotesque SemiBold 9.5" /* ~12.6px at h=34 */
+#define DI_PILL_PCT_FONT "JetBrainsMono Nerd Font 10.5"
+#define DI_PILL_ALERT_FONT "Bricolage Grotesque Bold 11.5"  /* ~15px */
+#define DI_PILL_ALERT_FONT_SM "Bricolage Grotesque Bold 10"
+
+/* ---- small text helpers ------------------------------------------------- */
+
+/* Natural width of a single line of Pango text (layout advance width). */
+#define PILL_WIDTH_CACHE_N 32
+struct pill_width_entry {
+	char *font;
+	char *txt;
+	double w;
+	guint64 stamp;
+};
+static struct pill_width_entry pill_width_cache[PILL_WIDTH_CACHE_N];
+static guint64 pill_width_tick;
+
+static double di_pill_text_width(const char *font, const char *txt) {
+	if (!font || !txt || !txt[0]) return 0.0;
+	int oldest = 0;
+	guint64 oldest_stamp = G_MAXUINT64;
+	for (int i = 0; i < PILL_WIDTH_CACHE_N; i++) {
+		struct pill_width_entry *e = &pill_width_cache[i];
+		if (!e->txt) { oldest = i; oldest_stamp = 0; break; }
+		if (strcmp(e->font, font) == 0 && strcmp(e->txt, txt) == 0) {
+			e->stamp = ++pill_width_tick;
+			return e->w;
+		}
+		if (e->stamp < oldest_stamp) { oldest_stamp = e->stamp; oldest = i; }
+	}
+	cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 8, 8);
+	cairo_t *cr = cairo_create(surf);
+	PangoLayout *pl = pango_cairo_create_layout(cr);
+	PangoFontDescription *fd = pango_font_description_from_string(font);
+	pango_layout_set_font_description(pl, fd);
+	pango_layout_set_text(pl, txt, -1);
+	int pw = 0, ph = 0;
+	pango_layout_get_pixel_size(pl, &pw, &ph);
+	pango_font_description_free(fd);
+	g_object_unref(pl);
+	cairo_destroy(cr);
+	cairo_surface_destroy(surf);
+	struct pill_width_entry *e = &pill_width_cache[oldest];
+	g_free(e->font);
+	g_free(e->txt);
+	e->font = g_strdup(font);
+	e->txt = g_strdup(txt);
+	e->w = (double)pw;
+	e->stamp = ++pill_width_tick;
+	return (double)pw;
+}
+
+/* Draw one line of text optically centred on cy using the Pango ink box
+ * (Noto CJK's tall line box would otherwise push text ~3px low). x is the
+ * left edge (align 0), centre (align 1) or right edge (align 2). max_w > 10
+ * enables Pango ellipsis. Returns the drawn ink width. */
+#define PILL_TEXT_CACHE_N 24
+struct pill_text_entry {
+	char *txt;
+	char *font;
+	double max_w;
+	PangoLayout *pl;
+	int ink_x, ink_y, ink_w, ink_h;
+	guint64 stamp;
+};
+static struct pill_text_entry pill_text_cache[PILL_TEXT_CACHE_N];
+static guint64 pill_text_tick;
+
+static double di_pill_draw_text(cairo_t *cr, const char *txt, double x, double cy,
+		double max_w, const char *font, double r, double g, double b, double a, int align) {
+	if (!txt || !txt[0]) return 0.0;
+	int slot = -1, oldest = 0;
+	guint64 oldest_stamp = G_MAXUINT64;
+	for (int i = 0; i < PILL_TEXT_CACHE_N; i++) {
+		struct pill_text_entry *e = &pill_text_cache[i];
+		if (!e->pl) { oldest = i; oldest_stamp = 0; break; }
+		if (fabs(e->max_w - max_w) < 0.01 && strcmp(e->txt, txt) == 0 &&
+				strcmp(e->font, font) == 0) {
+			slot = i;
+			break;
+		}
+		if (e->stamp < oldest_stamp) { oldest_stamp = e->stamp; oldest = i; }
+	}
+	struct pill_text_entry *e = (slot >= 0) ? &pill_text_cache[slot] : &pill_text_cache[oldest];
+	if (slot >= 0) {
+		pango_cairo_update_layout(cr, e->pl);
+		e->stamp = ++pill_text_tick;
+	} else {
+		if (e->pl) {
+			g_object_unref(e->pl);
+			g_free(e->txt);
+			g_free(e->font);
+			memset(e, 0, sizeof(*e));
+		}
+		PangoLayout *pl = pango_cairo_create_layout(cr);
+		PangoFontDescription *fd = pango_font_description_from_string(font);
+		pango_layout_set_font_description(pl, fd);
+		pango_font_description_free(fd);
+		pango_layout_set_text(pl, txt, -1);
+		if (max_w > 10.0) {
+			pango_layout_set_width(pl, (int)(max_w * PANGO_SCALE));
+			pango_layout_set_ellipsize(pl, PANGO_ELLIPSIZE_END);
+			pango_layout_set_single_paragraph_mode(pl, TRUE);
+		}
+		PangoRectangle ink;
+		pango_layout_get_pixel_extents(pl, &ink, NULL);
+		e->txt = g_strdup(txt);
+		e->font = g_strdup(font);
+		e->max_w = max_w;
+		e->pl = pl;
+		e->ink_x = ink.x; e->ink_y = ink.y; e->ink_w = ink.width; e->ink_h = ink.height;
+		e->stamp = ++pill_text_tick;
+	}
+	double dx = x - (double)e->ink_x;
+	if (align == 1) dx = x - (double)e->ink_x - (double)e->ink_w * 0.5;
+	else if (align == 2) dx = x - (double)e->ink_x - (double)e->ink_w;
+	double dy = cy - (double)e->ink_y - (double)e->ink_h * 0.5;
+	cairo_set_source_rgba(cr, r, g, b, a);
+	cairo_move_to(cr, dx, dy);
+	pango_cairo_show_layout(cr, e->pl);
+	return (double)e->ink_w;
+}
+
+/* ---- self-drawn grayscale icons (no emoji / no colour) ------------------ */
+
+/* Upright battery glyph, 9x13 body + 4x2.6 nub, filled from the bottom.
+ * Charging draws a small bolt cut into the fill; low battery stays gray. */
+static void di_pill_draw_battery_icon(cairo_t *cr, double x, double cy, int pct, bool charging) {
+	const double w = DI_PILL_BAT_W, h = 13.0;
+	double top = cy - h * 0.5;
+	double p = clamp_d((double)pct / 100.0, 0.0, 1.0);
+	double a = (pct < 20) ? 0.74 : 0.95;
+	cairo_rounded_rect(cr, x + 2.5, top - 2.6, 4.0, 2.8, 1.0);
+	cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, a * 0.90);
+	cairo_fill(cr);
+	cairo_rounded_rect(cr, x + 0.7, top + 0.7, w - 1.4, h - 1.4, 2.2);
+	cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, a * 0.90);
+	cairo_set_line_width(cr, 1.3);
+	cairo_stroke(cr);
+	if (p > 0.01) {
+		double ih = (h - 4.4) * p;
+		cairo_rounded_rect(cr, x + 2.2, top + h - 2.2 - ih, w - 4.4, ih, 1.0);
+		cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, a);
+		cairo_fill(cr);
+	}
+	if (charging) {
+		double bx = x + 4.5, by = cy;
+		cairo_new_path(cr);
+		cairo_move_to(cr, bx + 1.3, by - 4.2);
+		cairo_line_to(cr, bx - 2.0, by + 0.3);
+		cairo_line_to(cr, bx - 0.2, by + 0.3);
+		cairo_line_to(cr, bx - 1.3, by + 4.2);
+		cairo_line_to(cr, bx + 2.0, by - 0.4);
+		cairo_line_to(cr, bx + 0.2, by - 0.4);
+		cairo_close_path(cr);
+		if (p > 0.42) cairo_set_source_rgba(cr, 0.09, 0.09, 0.10, 0.98);
+		else cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, 0.98);
+		cairo_fill(cr);
+	}
+}
+
+/* Microphone line-art glyph: capsule + U holder + stem/base (~10x14.4). */
+static void di_pill_draw_mic_icon(cairo_t *cr, double cx, double cy, bool active) {
+	double a = active ? 0.96 : DI_PILL_ICON_OFF;
+	cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, a);
+	cairo_rounded_rect(cr, cx - 2.7, cy - 7.2, 5.4, 8.6, 2.7);
+	cairo_fill(cr);
+	cairo_new_path(cr);
+	cairo_set_line_width(cr, 1.45);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	cairo_arc(cr, cx, cy + 0.2, 5.0, 0.0, M_PI);
+	cairo_stroke(cr);
+	cairo_move_to(cr, cx, cy + 5.2);
+	cairo_line_to(cr, cx, cy + 7.2);
+	cairo_stroke(cr);
+	cairo_move_to(cr, cx - 2.8, cy + 7.2);
+	cairo_line_to(cr, cx + 2.8, cy + 7.2);
+	cairo_stroke(cr);
+}
+
+/* Camera line-art glyph: body + viewfinder hump + lens ring/pupil (~14.8x12.4). */
+static void di_pill_draw_cam_icon(cairo_t *cr, double cx, double cy, bool active) {
+	double a = active ? 0.96 : DI_PILL_ICON_OFF;
+	cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, a);
+	cairo_set_line_width(cr, 1.45);
+	cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	cairo_rounded_rect(cr, cx - 7.4, cy - 4.0, 14.8, 10.4, 2.6);
+	cairo_stroke(cr);
+	cairo_new_path(cr);
+	cairo_move_to(cr, cx - 3.2, cy - 4.0);
+	cairo_line_to(cr, cx - 2.3, cy - 6.0);
+	cairo_line_to(cr, cx + 2.3, cy - 6.0);
+	cairo_line_to(cr, cx + 3.2, cy - 4.0);
+	cairo_stroke(cr);
+	cairo_arc(cr, cx, cy + 1.2, 3.1, 0.0, 2.0 * M_PI);
+	cairo_stroke(cr);
+	cairo_arc(cr, cx, cy + 1.2, 1.15, 0.0, 2.0 * M_PI);
+	cairo_fill(cr);
+}
+
+/* Status underline under mic/camera: 14px gray highlight when active, a quiet
+ * 4px stub when idle (the reference uses green here; grayscale only here). */
+static void di_pill_draw_status_underline(cairo_t *cr, double cx, double cy, bool active, double top_off) {
+	double w = active ? 14.0 : 4.0;
+	double h = 2.5;
+	cairo_rounded_rect(cr, cx - w * 0.5, cy + top_off, w, h, h * 0.5);
+	cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, active ? 0.88 : 0.26);
+	cairo_fill(cr);
+}
+
+/* Pinned indicator dot in the left cap. */
+static void di_pill_draw_pin_dot(cairo_t *cr, double x, double cy) {
+	cairo_arc(cr, x, cy, 2.4, 0.0, 2.0 * M_PI);
+	cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, 0.72);
+	cairo_fill(cr);
+}
+
+/* 1px vertical separator (24px tall at h=54, 16px at h=34). */
+static void di_pill_draw_sep(cairo_t *cr, double x, double cy, double height) {
+	cairo_rounded_rect(cr, x, cy - height * 0.5, 1.0, height, 0.5);
+	cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, DI_PILL_LINE_A);
+	cairo_fill(cr);
+}
+
+/* 5x7 pixel clock HH:MM at (x, cy - height/2). Returns width. */
+static double di_pill_draw_clock(cairo_t *cr, double x, double cy, const char *tstr,
+		double cell, double gap) {
+	double tw = di_px_text_width(tstr, cell, gap, 1);
+	double th = 7.0 * cell + 6.0 * gap;
+	di_draw_px_text(cr, x, cy - th * 0.5, tstr, cell, gap, 1, false,
+		DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, 0.97, 0);
+	return tw;
+}
+
+/* Rounded album cover with a pulsing outline ring while playing. The ring is
+ * the reference's 1.1s OutCubic pulse: it expands from 0.86x to 1.26x of the
+ * cover+8 footprint while fading from .45 to 0. */
+static void di_pill_draw_cover(cairo_t *cr, struct bar_app *app, double x, double cy,
+		double sz, double r, bool playing, double tsec) {
+	if (playing) {
+		double p = fmod(tsec / 1.1, 1.0);
+		if (p < 0.0) p += 1.0;
+		double ease = 1.0 - pow(1.0 - p, 3.0);
+		double rr = (sz + 8.0) * 0.5 * (0.86 + 0.40 * ease);
+		double ra = (1.0 - ease) * 0.45;
+		if (ra > 0.012) {
+			cairo_arc(cr, x + sz * 0.5, cy, rr, 0.0, 2.0 * M_PI);
+			cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, ra);
+			cairo_set_line_width(cr, 1.0);
+			cairo_stroke(cr);
+		}
+	}
+	if (app->media_art_tex) {
+		di_draw_cover_rounded(cr, app, x, cy - sz * 0.5, sz, r);
+		return;
+	}
+	/* Art not loaded yet: a quiet rounded placeholder with the reference's
+	 * music-note glyph (the shared di_draw_cover_rounded fallback draws a
+	 * 32pt note that overflows a 28px pill thumbnail). */
+	double y = cy - sz * 0.5;
+	cairo_rounded_rect(cr, x, y, sz, sz, r);
+	cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, 0.065);
+	cairo_fill(cr);
+	cairo_rounded_rect(cr, x + 0.5, y + 0.5, sz - 1.0, sz - 1.0, r);
+	cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, 0.13);
+	cairo_set_line_width(cr, 1.0);
+	cairo_stroke(cr);
+	di_pill_draw_text(cr, "󰎈", x + sz * 0.5, cy, 0.0,
+		"JetBrainsMono Nerd Font 11", DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, 0.62, 1);
+}
+
+/* 48-bar mirrored ribbon across the whole capsule, behind the content. Bass
+ * (eq band 0) meets in the middle, treble sits at the edges. Low contrast:
+ * alpha = .03 + amp * .27; floor 2px; peak scales with the pill height.
+ * Uses app->eq_bars when cava is live, otherwise a time-based synthetic wave. */
+static void di_pill_draw_spectrum(cairo_t *cr, struct bar_app *app, int w, int h, double tsec) {
+	if (!app || !app->media_playing || w < 40 || h < 20) return;
+	const int bars = 48;
+	const double mx = 8.0, floor_h = 2.0;
+	double span = (double)w - 2.0 * mx;
+	if (span < 40.0) return;
+	/* 48 bars spread across the full capsule. The bar width is capped at 5px
+	 * so the ribbon stays delicate instead of turning into 48 fat pills; the
+	 * pitch then absorbs the rest of the span. */
+	double bw = fmin(5.0, (span - (double)(bars - 1) * 2.0) / (double)bars);
+	if (bw < 1.0) bw = 1.0;
+	double pitch = (span - bw) / (double)(bars - 1);
+	/* The reference's ribbon lives in the top band of the pill, above the
+	 * clock row, so it never sits behind the pixel digits. Peak ≈ 16px at
+	 * h=54 keeps the tallest bar below the pixels' top edge (see the +4
+	 * content offset for the playing state in di_pill_draw_regular). */
+	double peak = fmax(6.0, (double)h - 38.0);
+	double cy = (h < 44) ? 6.0 : (double)h * 0.24;
+	/* When cava is live, eq_target is refreshed by the reader even while the
+	 * pill is collapsed (eq_bars is only smoothed by the hub's media tick, which
+	 * does not run here); otherwise fall back to a time-based synthetic wave. */
+	/* Live cava only counts when it is actually carrying signal: silent output
+	 * sits at the 0.14 floor, and the reference switches to its synthetic wave
+	 * below 0.16 too (same gate as on_media_eq_tick in the hub). */
+	bool live = app->eq_has_audio && app->eq_proc != NULL;
+	double max_tgt = 0.0;
+	for (int i = 0; i < EQ_BARS; i++)
+		if (app->eq_target[i] > max_tgt) max_tgt = app->eq_target[i];
+	live = live && max_tgt > 0.16;
+	int half = bars / 2;
+	/* Gaussian window: sigma = 0.17 * bars keeps roughly the middle 150-170px
+	 * of a 540px pill clearly visible (the reference's short ribbon). */
+	double wcenter = (double)(bars - 1) * 0.5;
+	double wsigma = 0.17 * (double)bars;
+	for (int i = 0; i < bars; i++) {
+		int band = (i < half) ? (half - 1 - i) : (i - half);
+		double amp;
+		if (live) {
+			int idx = (band * (EQ_BARS - 1)) / (half - 1);
+			amp = clamp_d(app->eq_target[idx], 0.0, 1.0);
+		} else {
+			/* No usable cava frame: use the smoothed wave on_pill_anim_tick
+			 * feeds into eq_bars when available, else a time-based synthetic
+			 * so the ribbon still breathes on any redraw cadence. */
+			double eb = clamp_d(app->eq_bars[band], 0.0, 1.0);
+			double fb = 0.10 + 0.62 * fabs(sin(tsec * 2.2 + (double)band * 0.62));
+			amp = (eb > 0.18) ? eb : fb;
+		}
+		/* Centre-weighted envelope: a short ribbon in the middle of the pill
+		 * (the reference's "sound field"), with the two ends dropping to a
+		 * quiet base-.03 baseline instead of a full-width barcode. */
+		double dd = ((double)i - wcenter) / wsigma;
+		amp *= 0.10 + 0.90 * exp(-dd * dd);
+		double bh = floor_h + amp * peak;
+		double x = mx + (double)i * pitch;
+		double a = 0.03 + amp * 0.27 * 0.66;
+		cairo_rounded_rect(cr, x, cy - bh * 0.5, bw, bh, bw * 0.5);
+		cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, a);
+		cairo_fill(cr);
+	}
+}
+
+/* ---- indicator group (battery + microphone + camera) -------------------- */
+
+static double di_pill_battery_width(const struct bar_app *app) {
+	if (!app || app->battery_pct < 0) return 0.0;
+	/* Reserve the widest reading so the pill width does not jitter as the
+	 * percentage changes (JetBrains Mono digits are tabular). */
+	return DI_PILL_BAT_W + DI_PILL_BAT_GAP + di_pill_text_width(DI_PILL_PCT_FONT, "100%");
+}
+
+static double di_pill_icons_width(const struct bar_app *app) {
+	(void)app;
+	return DI_PILL_ICON_SLOT * 2.0 + DI_PILL_ICON_GAP;
+}
+
+static double di_pill_indicator_width(const struct bar_app *app) {
+	double w = di_pill_icons_width(app);
+	double bat = di_pill_battery_width(app);
+	if (bat > 0.0) w += bat + 12.0;
+	return w;
+}
+
+/* Battery icon + percentage, right-aligned at right_x. Gray at every level
+ * (a low battery dims instead of turning red). */
+static void di_pill_draw_battery_group(cairo_t *cr, struct bar_app *app, double right_x, double cy) {
+	if (!app || app->battery_pct < 0) return;
+	int pct = clamp_int(app->battery_pct, 0, 100);
+	char buf[16];
+	snprintf(buf, sizeof(buf), "%d%%", pct);
+	double tw = di_pill_text_width(DI_PILL_PCT_FONT, buf);
+	double text_a = (pct < 20) ? 0.62 : 0.94;
+	di_pill_draw_text(cr, buf, right_x, cy, 0.0, DI_PILL_PCT_FONT,
+		DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, text_a, 2);
+	double icon_x = right_x - tw - DI_PILL_BAT_GAP - DI_PILL_BAT_W;
+	di_pill_draw_battery_icon(cr, icon_x, cy, pct, app->battery_charging);
+}
+
+/* Microphone and camera glyphs plus their underlines, right-aligned at
+ * right_x. Icons are always present (inactive ones are dim); underlines are
+ * 2.5px tall at cy+16.25 (cy+11.5 for the 34px fallback). */
+static void di_pill_draw_icons_group(cairo_t *cr, struct bar_app *app, double right_x, double cy) {
+	bool small = (cy < 22.0); /* h = 34 fallback keeps the underline inside */
+	double cam_cx = right_x - DI_PILL_ICON_SLOT * 0.5;
+	double mic_cx = right_x - DI_PILL_ICON_SLOT - DI_PILL_ICON_GAP - DI_PILL_ICON_SLOT * 0.5;
+	double lift = small ? 11.5 : 16.25;
+	di_pill_draw_cam_icon(cr, cam_cx, cy, app->camera_active);
+	di_pill_draw_mic_icon(cr, mic_cx, cy, app->mic_active);
+	di_pill_draw_status_underline(cr, mic_cx, cy, app->mic_active, lift);
+	di_pill_draw_status_underline(cr, cam_cx, cy, app->camera_active, lift);
+}
+
+/* Full indicator group (battery on the left, mic/camera on the right),
+ * right-aligned at right_x. Total width == di_pill_indicator_width(app). */
+static void di_pill_draw_indicators(cairo_t *cr, struct bar_app *app, double right_x, double cy) {
+	if (!app) return;
+	double icons_w = di_pill_icons_width(app);
+	double bat_w = di_pill_battery_width(app);
+	di_pill_draw_icons_group(cr, app, right_x, cy);
+	if (bat_w > 0.0)
+		di_pill_draw_battery_group(cr, app, right_x - icons_w - 12.0, cy);
+}
+
+/* ---- timer / focus capsule --------------------------------------------- */
+
+static void di_pill_capsule_format(double rem, char *buf, size_t n) {
+	int secs = (int)ceil(fmax(0.0, rem));
+	if (secs < 0) secs = 0;
+	int mm = secs / 60, ss = secs % 60;
+	if (mm > 99) mm = 99;
+	snprintf(buf, n, "%02d:%02d", mm, ss);
+}
+
+static double di_pill_capsule_width(const char *txt) {
+	/* 9px pad + 12px icon + 6px gap + countdown (cell 2 gap 1) + 9px pad */
+	return 9.0 + 12.0 + 6.0 + di_px_text_width(txt, 2.0, 1.0, 1) + 9.0;
+}
+
+/* Small grayscale icon for the capsule: clock (timer) or target (focus). */
+static void di_pill_draw_time_icon(cairo_t *cr, double cx, double cy, bool focus, double alpha) {
+	cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, alpha);
+	cairo_set_line_width(cr, 1.5);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	if (focus) {
+		cairo_arc(cr, cx, cy, 5.6, 0.0, 2.0 * M_PI);
+		cairo_stroke(cr);
+		cairo_arc(cr, cx, cy, 2.7, 0.0, 2.0 * M_PI);
+		cairo_stroke(cr);
+		cairo_arc(cr, cx, cy, 1.0, 0.0, 2.0 * M_PI);
+		cairo_fill(cr);
+	} else {
+		cairo_arc(cr, cx, cy, 5.6, 0.0, 2.0 * M_PI);
+		cairo_stroke(cr);
+		cairo_move_to(cr, cx, cy);
+		cairo_line_to(cr, cx, cy - 3.2);
+		cairo_stroke(cr);
+		cairo_move_to(cr, cx, cy);
+		cairo_line_to(cr, cx + 2.6, cy + 1.4);
+		cairo_stroke(cr);
+		cairo_arc(cr, cx, cy, 1.0, 0.0, 2.0 * M_PI);
+		cairo_fill(cr);
+	}
+}
+
+/* Grayscale time capsule, 28px tall, radius 10: icon + pixel countdown +
+ * draining progress line along the bottom edge. Urgent (<=10s) pulses its
+ * stroke in gray instead of turning red. */
+static void di_pill_draw_capsule(cairo_t *cr, struct bar_app *app, double x, double cy,
+		double rem, bool focus, double tsec) {
+	char buf[32];
+	di_pill_capsule_format(rem, buf, sizeof(buf));
+	double w = di_pill_capsule_width(buf);
+	double h = 28.0;
+	double y = cy - h * 0.5;
+	bool urgent = (rem > 0.0 && rem <= 10.0);
+	double pulse = 0.5 + 0.5 * sin(tsec * 4.5);
+	double fill_a = urgent ? (0.13 + 0.07 * pulse) : 0.11;
+	double border_a = urgent ? (0.40 + 0.42 * pulse) : 0.34;
+	cairo_rounded_rect(cr, x, y, w, h, 10.0);
+	cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, fill_a);
+	cairo_fill(cr);
+	cairo_rounded_rect(cr, x + 0.6, y + 0.6, w - 1.2, h - 1.2, 9.4);
+	cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, border_a);
+	cairo_set_line_width(cr, 1.2);
+	cairo_stroke(cr);
+	di_pill_draw_time_icon(cr, x + 9.0 + 6.0, cy - 1.0, focus, 0.92);
+	di_draw_px_text(cr, x + 9.0 + 12.0 + 6.0, cy - 12.0, buf, 2.0, 1.0, 1, false,
+		DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, 0.97, 0);
+	/* Drain line: fills as time elapses (reference: 1 - rem/total). */
+	double total = focus ? app->di_focus_total_sec : app->di_timer_total_sec;
+	double prog = (total > 0.1) ? clamp_d(1.0 - rem / total, 0.0, 1.0) : 0.0;
+	double px = x + 6.0, pw = w - 12.0, py = y + h - 4.5, ph = 2.0;
+	cairo_rounded_rect(cr, px, py, pw, ph, 1.0);
+	cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, 0.14);
+	cairo_fill(cr);
+	if (prog > 0.004) {
+		cairo_rounded_rect(cr, px, py, pw * prog, ph, 1.0);
+		cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, 0.88);
+		cairo_fill(cr);
+	}
+}
+
+/* ---- alert badge icon --------------------------------------------------- */
+
+static void di_pill_draw_bell_icon(cairo_t *cr, double cx, double cy, double alpha) {
+	cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, 0.98 * alpha);
+	cairo_set_line_width(cr, 1.55);
+	cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	cairo_move_to(cr, cx - 5.8, cy + 3.9);
+	cairo_line_to(cr, cx - 4.8, cy + 2.2);
+	cairo_arc(cr, cx, cy + 0.6, 4.8, M_PI, 2.0 * M_PI);
+	cairo_line_to(cr, cx + 4.8, cy + 2.2);
+	cairo_line_to(cr, cx + 5.8, cy + 3.9);
+	cairo_close_path(cr);
+	cairo_stroke(cr);
+	cairo_arc(cr, cx, cy + 4.7, 1.75, 0.0, M_PI);
+	cairo_stroke(cr);
+	cairo_arc(cr, cx, cy - 5.9, 1.1, 0.0, 2.0 * M_PI);
+	cairo_fill(cr);
+}
+
+/* ---- row layout (regular media, idle clock, timer) ---------------------- */
+
+enum di_pill_kind {
+	DI_PILL_K_COVER = 0,
+	DI_PILL_K_TITLE,
+	DI_PILL_K_SEP,
+	DI_PILL_K_CLOCK,
+	DI_PILL_K_IDLE,     /* pixel clock + optional date strip */
+	DI_PILL_K_CAPSULE,  /* timer / focus time capsule */
+	DI_PILL_K_INDICATORS,
+};
+
+struct di_pill_item {
+	int kind;
+	double w;
+	double gap;  /* gap before this item (0 for the first) */
+	double alt;  /* IDLE: clock-only width used when the date strip is dropped */
+};
+
+struct di_pill_ctx {
+	struct bar_app *app;
+	double w, h, cy;   /* cy = main content row (cover/title/clock/battery) */
+	double ind_cy;     /* cy = microphone/camera row (stays on the pill axis) */
+	bool short_h;
+	const char *tstr;
+	const char *title_font;
+	const char *date_px;
+	double cover_sz, cover_r;
+	double clock_cell, clock_gap;
+	double sep_h;
+	double tsec;
+	/* time capsule */
+	double cap_rem;
+	bool cap_focus;
+};
+
+static double di_pill_row_width(const struct di_pill_item *it, int n) {
+	double t = 0.0;
+	for (int i = 0; i < n; i++) t += it[i].gap + it[i].w;
+	return t;
+}
+
+static int di_pill_drop_kind(struct di_pill_item *it, int n, int kind) {
+	int out = 0;
+	for (int i = 0; i < n; i++) {
+		if (it[i].kind == kind) continue;
+		it[out] = it[i];
+		if (out == 0) it[out].gap = 0.0;
+		out++;
+	}
+	return out;
+}
+
+/* Shrink the title, then drop the date strip, then drop whole pieces in the
+ * caller's priority order until the row fits in avail pixels. */
+static int di_pill_fit(struct di_pill_item *it, int n, double avail, const int *drops, int ndrops) {
+	if (di_pill_row_width(it, n) > avail) {
+		for (int i = 0; i < n; i++) {
+			if (it[i].kind != DI_PILL_K_TITLE) continue;
+			double room = avail - (di_pill_row_width(it, n) - it[i].w);
+			if (room >= 48.0) it[i].w = room;
+			break;
+		}
+	}
+	if (di_pill_row_width(it, n) > avail) {
+		for (int i = 0; i < n; i++) {
+			if (it[i].kind != DI_PILL_K_IDLE) continue;
+			if (it[i].alt > 0.0 && it[i].alt < it[i].w) {
+				it[i].w = it[i].alt;
+				it[i].alt = 0.0;
+			}
+			break;
+		}
+	}
+	for (int d = 0; d < ndrops && di_pill_row_width(it, n) > avail; d++) {
+		n = di_pill_drop_kind(it, n, drops[d]);
+		/* A lone cover without its title reads as a stray thumbnail, so they
+		 * leave together. */
+		if (drops[d] == DI_PILL_K_TITLE) {
+			bool has_title = false, has_cover = false;
+			for (int i = 0; i < n; i++) {
+				if (it[i].kind == DI_PILL_K_TITLE) has_title = true;
+				if (it[i].kind == DI_PILL_K_COVER) has_cover = true;
+			}
+			if (!has_title && has_cover) n = di_pill_drop_kind(it, n, DI_PILL_K_COVER);
+		}
+	}
+	return n;
+}
+
+/* Pixel clock with optional date strip underneath, centred inside w. */
+static void di_pill_draw_idle_block(cairo_t *cr, const struct di_pill_ctx *c, double x, double w, bool with_date) {
+	double cy = c->cy;
+	double clock_h = 7.0 * DI_PILL_IDLE_CELL + 6.0 * DI_PILL_IDLE_GAP;
+	double date_h = 7.0 * DI_PILL_DATE_CELL + 6.0 * DI_PILL_DATE_GAP;
+	bool has_date = with_date && c->date_px && c->date_px[0];
+	double vgap = 4.0;
+	double total_h = clock_h + (has_date ? vgap + date_h : 0.0);
+	double top = cy - total_h * 0.5;
+	di_draw_px_text(cr, x + w * 0.5, top, c->tstr, DI_PILL_IDLE_CELL, DI_PILL_IDLE_GAP, 1, false,
+		DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, 0.98, 1);
+	if (has_date) {
+		di_draw_px_text(cr, x + w * 0.5, top + clock_h + vgap, c->date_px,
+			DI_PILL_DATE_CELL, DI_PILL_DATE_GAP, 1, false,
+			DI_PILL_DATE, DI_PILL_DATE, DI_PILL_DATE, 0.95, 1);
+	}
+}
+
+static void di_pill_draw_row(cairo_t *cr, const struct di_pill_ctx *c,
+		const struct di_pill_item *it, int n, double left) {
+	struct bar_app *app = c->app;
+	double x = left;
+	for (int i = 0; i < n; i++) {
+		x += it[i].gap;
+		switch (it[i].kind) {
+		case DI_PILL_K_COVER:
+			di_pill_draw_cover(cr, app, x, c->cy, c->cover_sz, c->cover_r,
+				app->media_playing, c->tsec);
+			break;
+		case DI_PILL_K_TITLE:
+			di_pill_draw_text(cr, app->media_track_str, x, c->cy, it[i].w, c->title_font,
+				DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, 0.97, 0);
+			break;
+		case DI_PILL_K_SEP:
+			di_pill_draw_sep(cr, x, c->cy, c->sep_h);
+			break;
+		case DI_PILL_K_CLOCK:
+			di_pill_draw_clock(cr, x, c->cy, c->tstr, c->clock_cell, c->clock_gap);
+			break;
+		case DI_PILL_K_IDLE:
+			di_pill_draw_idle_block(cr, c, x, it[i].w, it[i].alt > 0.0);
+			break;
+		case DI_PILL_K_CAPSULE:
+			di_pill_draw_capsule(cr, app, x, c->cy, c->cap_rem, c->cap_focus, c->tsec);
+			break;
+		case DI_PILL_K_INDICATORS:
+			di_pill_draw_indicators(cr, app, x + it[i].w, c->ind_cy);
+			break;
+		}
+		x += it[i].w;
+	}
+}
+
+/* Date strip text: dash-style "DAY * DD MON YYYY", English or Turkish
+ * (Turkish when LANG/LC_ALL starts with "tr"), rendered with the 5x7 font. */
+static void di_pill_date_text(const struct tm *tm_n, char *buf, size_t n) {
+	static const char *const days_en[7] = {
+		"SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"
+	};
+	static const char *const mons_en[12] = {
+		"JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"
+	};
+	static const char *const days_tr[7] = {
+		"PAZAR", "PAZARTESİ", "SALI", "ÇARŞAMBA", "PERŞEMBE", "CUMA", "CUMARTESİ"
+	};
+	static const char *const mons_tr[12] = {
+		"OCA", "ŞUB", "MAR", "NİS", "MAY", "HAZ", "TEM", "AĞU", "EYL", "EKİ", "KAS", "ARA"
+	};
+	const char *loc = getenv("LC_ALL");
+	if (!loc || !loc[0]) loc = getenv("LANG");
+	bool tr_locale = loc && g_ascii_strncasecmp(loc, "tr", 2) == 0;
+	int wd = (tm_n->tm_wday >= 0 && tm_n->tm_wday < 7) ? tm_n->tm_wday : 0;
+	int mo = (tm_n->tm_mon >= 0 && tm_n->tm_mon < 12) ? tm_n->tm_mon : 0;
+	/* The compact pill keeps the date strip to "DAY * DD MON" (no year) so it
+	 * stays readable at the 340px idle width, matching the reference's
+	 * compact clock which also omits the year. */
+	snprintf(buf, n, "%s * %02d %s",
+		tr_locale ? days_tr[wd] : days_en[wd],
+		tm_n->tm_mday,
+		tr_locale ? mons_tr[mo] : mons_en[mo]);
+}
+
+/* ---- mode renderers ----------------------------------------------------- */
+
+static void di_pill_draw_ws_dots(cairo_t *cr, const struct bar_app *app,
+		double start_x, double cy, double max_x) {
+	if (!app) return;
+	int n_ws = clamp_int(app->num_workspaces, 1, MAX_WORKSPACES);
+	if (n_ws < 1) return;
+	double gap = 4.5;
+	double dot_d = 4.6;
+	double act_w = 11.0;
+	double need_w = (n_ws - 1) * (dot_d + gap) + act_w;
+	if (start_x + need_w > max_x - 8.0) return;
+
+	double x = start_x;
+	for (int i = 0; i < n_ws; i++) {
+		bool is_act = (i == app->active_ws);
+		bool is_occ = ((app->occupied_mask & (1u << i)) != 0);
+		double dw = is_act ? act_w : dot_d;
+		double dh = is_act ? 4.8 : dot_d;
+		double r = dh * 0.5;
+		cairo_rounded_rect(cr, x, cy - dh * 0.5, dw, dh, r);
+		if (is_act) {
+			cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, 0.96);
+		} else if (is_occ) {
+			cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, 0.48);
+		} else {
+			cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, 0.20);
+		}
+		cairo_fill(cr);
+		x += dw + gap;
+	}
+}
+
+/* Media regular / idle: one centred row of pieces. */
+static void di_pill_draw_regular(cairo_t *cr, struct bar_app *app, int w, int h,
+		const struct tm *tm_n, const char *tstr, double tsec) {
+	bool short_h = (h < 44);
+	double W = (double)w, cy = (double)h * 0.5;
+	struct di_pill_ctx c;
+	memset(&c, 0, sizeof(c));
+	c.app = app;
+	c.w = W;
+	c.h = (double)h;
+	c.cy = cy;
+	c.short_h = short_h;
+	c.tstr = tstr;
+	c.title_font = short_h ? DI_PILL_TITLE_FONT_SM : DI_PILL_TITLE_FONT;
+	c.cover_sz = short_h ? 24.0 : 28.0;
+	c.cover_r = short_h ? 7.5 : 9.0;
+	c.clock_cell = short_h ? 1.55 : 2.0;
+	c.clock_gap = short_h ? 0.8 : 1.0;
+	c.sep_h = short_h ? 16.0 : 24.0;
+	c.tsec = tsec;
+
+	char date_px[80];
+	date_px[0] = '\0';
+	if (!short_h) di_pill_date_text(tm_n, date_px, sizeof(date_px));
+	c.date_px = date_px;
+
+	bool media = app->media_available && app->media_track_str[0];
+	/* Reference: while playing, the content row sits 4px below the pill axis
+	 * (the ribbon takes the top band); paused/idle rows are centred. The
+	 * mic/camera row and its underlines stay on the pill axis. */
+	c.ind_cy = cy;
+	c.cy = (media && app->media_playing && !short_h) ? (cy + 4.0) : cy;
+	double gap = short_h ? 10.0 : 14.0;
+	double ind_w = di_pill_indicator_width(app);
+	struct di_pill_item it[8];
+	int n = 0;
+	if (media) {
+		double tnat = di_pill_text_width(c.title_font, app->media_track_str);
+		it[n++] = (struct di_pill_item){DI_PILL_K_COVER, c.cover_sz, 0.0, 0.0};
+		it[n++] = (struct di_pill_item){DI_PILL_K_TITLE, fmin(tnat, 210.0), gap, 0.0};
+		it[n++] = (struct di_pill_item){DI_PILL_K_SEP, 1.0, gap, 0.0};
+		it[n++] = (struct di_pill_item){DI_PILL_K_CLOCK,
+			di_px_text_width(tstr, c.clock_cell, c.clock_gap, 1), gap, 0.0};
+		it[n++] = (struct di_pill_item){DI_PILL_K_SEP, 1.0, gap, 0.0};
+		it[n++] = (struct di_pill_item){DI_PILL_K_INDICATORS, ind_w, gap, 0.0};
+	} else {
+		double cw = di_px_text_width(tstr, DI_PILL_IDLE_CELL, DI_PILL_IDLE_GAP, 1);
+		double dw = date_px[0] ? di_px_text_width(date_px, DI_PILL_DATE_CELL, DI_PILL_DATE_GAP, 1) : 0.0;
+		it[n++] = (struct di_pill_item){DI_PILL_K_IDLE, fmax(cw, dw), 0.0, cw};
+		it[n++] = (struct di_pill_item){DI_PILL_K_SEP, 1.0, gap, 0.0};
+		it[n++] = (struct di_pill_item){DI_PILL_K_INDICATORS, ind_w, gap, 0.0};
+	}
+	double side = short_h ? 10.0 : 16.0;
+	double avail = W - 2.0 * side;
+	static const int drops[] = {
+		DI_PILL_K_TITLE, DI_PILL_K_COVER, DI_PILL_K_SEP,
+		DI_PILL_K_CLOCK, DI_PILL_K_INDICATORS, DI_PILL_K_IDLE
+	};
+	n = di_pill_fit(it, n, avail, drops, (int)(sizeof(drops) / sizeof(drops[0])));
+	double total = di_pill_row_width(it, n);
+	double left = (W - total) * 0.5;
+	if (left < 4.0) left = 4.0;
+	di_pill_draw_row(cr, &c, it, n, left);
+	if (app->island_pinned && left >= 24.0) di_pill_draw_pin_dot(cr, 11.0, cy);
+	if (!short_h) {
+		double ws_x = app->island_pinned ? 22.0 : 16.0;
+		di_pill_draw_ws_dots(cr, app, ws_x, cy, left);
+	}
+}
+
+/* Timer / focus: capsule replaces the clock slot. Media cover/title are kept
+ * while the pill is wide enough; capsule + indicators win when space is tight. */
+static void di_pill_draw_timer(cairo_t *cr, struct bar_app *app, int w, int h,
+		const char *tstr, double tsec) {
+	bool short_h = (h < 44);
+	double W = (double)w, cy = (double)h * 0.5;
+	struct di_pill_ctx c;
+	memset(&c, 0, sizeof(c));
+	c.app = app;
+	c.w = W;
+	c.h = (double)h;
+	c.cy = cy;
+	c.ind_cy = cy;
+	c.short_h = short_h;
+	c.tstr = tstr;
+	c.title_font = short_h ? DI_PILL_TITLE_FONT_SM : DI_PILL_TITLE_FONT;
+	c.cover_sz = short_h ? 24.0 : 28.0;
+	c.cover_r = short_h ? 7.5 : 9.0;
+	c.clock_cell = short_h ? 1.55 : 2.0;
+	c.clock_gap = short_h ? 0.8 : 1.0;
+	c.sep_h = short_h ? 16.0 : 24.0;
+	c.tsec = tsec;
+
+	bool focus = !app->di_timer_running && app->di_focus_running;
+	double rem = focus ? app->di_focus_rem_sec : app->di_timer_rem_sec;
+	c.cap_rem = rem;
+	c.cap_focus = focus;
+
+	char cbuf[32];
+	di_pill_capsule_format(rem, cbuf, sizeof(cbuf));
+	double cap_w = di_pill_capsule_width(cbuf);
+
+	bool media = app->media_available && app->media_track_str[0];
+	double gap = short_h ? 10.0 : 14.0;
+	double ind_w = di_pill_indicator_width(app);
+	struct di_pill_item it[8];
+	int n = 0;
+	if (media) {
+		double tnat = di_pill_text_width(c.title_font, app->media_track_str);
+		it[n++] = (struct di_pill_item){DI_PILL_K_COVER, c.cover_sz, 0.0, 0.0};
+		it[n++] = (struct di_pill_item){DI_PILL_K_TITLE, fmin(tnat, 210.0), gap, 0.0};
+	}
+	it[n++] = (struct di_pill_item){DI_PILL_K_CAPSULE, cap_w, (n > 0) ? gap : 0.0, 0.0};
+	it[n++] = (struct di_pill_item){DI_PILL_K_INDICATORS, ind_w, gap, 0.0};
+
+	double side = short_h ? 10.0 : 14.0;
+	double avail = W - 2.0 * side;
+	static const int drops[] = {
+		DI_PILL_K_TITLE, DI_PILL_K_COVER, DI_PILL_K_INDICATORS
+	};
+	n = di_pill_fit(it, n, avail, drops, (int)(sizeof(drops) / sizeof(drops[0])));
+	double total = di_pill_row_width(it, n);
+	double left = (W - total) * 0.5;
+	if (left < 4.0) left = 4.0;
+	di_pill_draw_row(cr, &c, it, n, left);
+	if (app->island_pinned && left >= 24.0) di_pill_draw_pin_dot(cr, 11.0, cy);
+	if (!short_h) {
+		double ws_x = app->island_pinned ? 22.0 : 16.0;
+		di_pill_draw_ws_dots(cr, app, ws_x, cy, left);
+	}
+}
+
+/* Compact player: cover + title + prev/play/next + bottom progress line.
+ * Click zones (on_notch_clicked): [w-90,w-60) prev, [w-60,w-30) play/pause,
+ * [w-30,w) next. */
+static void di_pill_draw_compact(cairo_t *cr, struct bar_app *app, int w, int h, double tsec) {
+	double W = (double)w, H = (double)h;
+	bool small = (h < 44);
+	double cy = H * 0.5 - (small ? 2.5 : 1.0); /* lift so the bottom line breathes */
+	double cover_sz = small ? 22.0 : 28.0;
+	double cover_r = small ? 7.0 : 9.0;
+	double left = small ? 12.0 : 16.0;
+	const char *font = small ? DI_PILL_TITLE_FONT_SM : DI_PILL_TITLE_FONT;
+
+	/* Cover and title. Title max = w - 28 - 14 - 84 - 24 = w - 150; with the
+	 * cover at x=16 the title starts at 56 and ends at most at w-94, i.e. 4px
+	 * clear of the prev hit zone at w-90. */
+	di_pill_draw_cover(cr, app, left, cy, cover_sz, cover_r, app->media_playing, tsec);
+	double title_x = left + cover_sz + (small ? 9.0 : 12.0);
+	double title_max = W - 150.0;
+	if (title_max > 10.0)
+		di_pill_draw_text(cr, app->media_track_str, title_x, cy, title_max, font,
+			DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, 0.97, 0);
+
+	/* Transport controls: prev centre w-74, play centre w-46 (30x30 white
+	 * rounded-10 disc), next centre w-18. */
+	double prev_cx = W - 74.0, play_cx = W - 46.0, next_cx = W - 18.0;
+	double s = small ? 0.86 : 1.0;
+	double disc = 30.0 * s;
+	cairo_rounded_rect(cr, play_cx - disc * 0.5, cy - disc * 0.5, disc, disc, 10.0 * s);
+	cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, 0.97);
+	cairo_fill(cr);
+	cairo_set_source_rgba(cr, 0.09, 0.09, 0.10, 0.97);
+	cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+	if (app->media_playing) {
+		double bw = 3.0 * s, bh = 11.0 * s, bg = 3.0 * s;
+		cairo_rounded_rect(cr, play_cx - bg * 0.5 - bw, cy - bh * 0.5, bw, bh, 1.0 * s);
+		cairo_fill(cr);
+		cairo_rounded_rect(cr, play_cx + bg * 0.5, cy - bh * 0.5, bw, bh, 1.0 * s);
+		cairo_fill(cr);
+	} else {
+		cairo_new_path(cr);
+		cairo_move_to(cr, play_cx - 4.0 * s, cy - 6.0 * s);
+		cairo_line_to(cr, play_cx - 4.0 * s, cy + 6.0 * s);
+		cairo_line_to(cr, play_cx + 6.5 * s, cy);
+		cairo_close_path(cr);
+		cairo_set_line_width(cr, 2.0 * s);
+		cairo_fill_preserve(cr);
+		cairo_stroke(cr);
+	}
+	/* Prev / next: bar + triangle, no disc (quiet gray icons). */
+	cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, 0.86);
+	cairo_set_line_width(cr, 1.4 * s);
+	cairo_rounded_rect(cr, prev_cx - 7.0 * s, cy - 5.6 * s, 2.4 * s, 11.2 * s, 1.2 * s);
+	cairo_fill(cr);
+	cairo_new_path(cr);
+	cairo_move_to(cr, prev_cx + 7.2 * s, cy - 6.0 * s);
+	cairo_line_to(cr, prev_cx + 7.2 * s, cy + 6.0 * s);
+	cairo_line_to(cr, prev_cx - 3.2 * s, cy);
+	cairo_close_path(cr);
+	cairo_fill_preserve(cr);
+	cairo_stroke(cr);
+	cairo_rounded_rect(cr, next_cx + 4.6 * s, cy - 5.6 * s, 2.4 * s, 11.2 * s, 1.2 * s);
+	cairo_fill(cr);
+	cairo_new_path(cr);
+	cairo_move_to(cr, next_cx - 7.2 * s, cy - 6.0 * s);
+	cairo_line_to(cr, next_cx - 7.2 * s, cy + 6.0 * s);
+	cairo_line_to(cr, next_cx + 3.2 * s, cy);
+	cairo_close_path(cr);
+	cairo_fill_preserve(cr);
+	cairo_stroke(cr);
+
+	/* Elapsed / remaining line along the bottom edge: 18px insets, bottom 4,
+	 * 2px high, track white .14, fill white .92. Only when length is known. */
+	if (app->media_len_sec > 1.0) {
+		double p = clamp_d(app->media_pos_sec / app->media_len_sec, 0.0, 1.0);
+		double lx = 18.0, lw = W - 36.0, ly = H - 4.0 - 2.0;
+		if (lw > 8.0) {
+			cairo_rounded_rect(cr, lx, ly, lw, 2.0, 1.0);
+			cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, DI_PILL_TRACK_A);
+			cairo_fill(cr);
+			double fw = lw * p;
+			if (fw > 0.6) {
+				cairo_rounded_rect(cr, lx, ly, fw, 2.0, 1.0);
+				cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, 0.92);
+				cairo_fill(cr);
+			}
+		}
+	}
+}
+
+/* Alert: the whole capsule pulses in grayscale (rounded to the CSS radius)
+ * and a centred badge shows the bell + "时间到!" / "TIME'S UP!". No red. */
+static void di_pill_draw_alert(cairo_t *cr, struct bar_app *app, int w, int h, double tsec) {
+	(void)app;
+	double W = (double)w, H = (double)h, cy = H * 0.5;
+	double pulse = 0.5 + 0.5 * sin(tsec * 4.5);
+	double rad = 20.0;
+	if (rad > H * 0.5) rad = H * 0.5;
+	/* Overlay confined to the capsule footprint (the CSS paints the base). */
+	cairo_rounded_rect(cr, 1.0, 1.0, W - 2.0, H - 2.0, fmax(0.0, rad - 1.0));
+	cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, 0.035 + 0.06 * pulse);
+	cairo_fill(cr);
+	cairo_rounded_rect(cr, 1.4, 1.4, W - 2.8, H - 2.8, fmax(0.0, rad - 1.4));
+	cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, 0.20 + 0.42 * pulse);
+	cairo_set_line_width(cr, 1.6);
+	cairo_stroke(cr);
+
+	const char *msg = TR("时间到!", "TIME'S UP!");
+	const char *font = (h < 44) ? DI_PILL_ALERT_FONT_SM : DI_PILL_ALERT_FONT;
+	double tw = di_pill_text_width(font, msg);
+	double icon_w = 15.0, gap = 8.0;
+	double badge_w = 12.0 + icon_w + gap + tw + 12.0;
+	if (badge_w > W - 12.0) badge_w = W - 12.0;
+	double badge_h = (h < 44) ? 24.0 : 30.0;
+	double bx = (W - badge_w) * 0.5, by = cy - badge_h * 0.5;
+	cairo_rounded_rect(cr, bx, by, badge_w, badge_h, 10.0);
+	cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, 0.07 + 0.07 * pulse);
+	cairo_fill(cr);
+	cairo_rounded_rect(cr, bx + 0.6, by + 0.6, badge_w - 1.2, badge_h - 1.2, 9.4);
+	cairo_set_source_rgba(cr, DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, 0.34 + 0.46 * pulse);
+	cairo_set_line_width(cr, 1.2);
+	cairo_stroke(cr);
+	di_pill_draw_bell_icon(cr, bx + 12.0 + icon_w * 0.5, cy, 0.88 + 0.12 * pulse);
+	di_pill_draw_text(cr, msg, bx + 12.0 + icon_w + gap, cy, 0.0, font,
+		DI_PILL_INK, DI_PILL_INK, DI_PILL_INK, 0.97, 0);
+}
+
+static void di_pill_draw_full_content(cairo_t *cr, struct bar_app *app, int w, int h) {
 	time_t now = time(NULL);
 	struct tm tm_n;
 	localtime_r(&now, &tm_n);
-	char hh[8], mm[8], ap[8];
-	strftime(hh, sizeof(hh), "%H", &tm_n);
-	strftime(mm, sizeof(mm), "%M", &tm_n);
-	strftime(ap, sizeof(ap), "%a", &tm_n);
-	v2_draw_text(cr, hh, 40, bot_y + bot_h * 0.30, "JetBrainsMono Nerd Font Bold 22", fg[0], fg[1], fg[2], 1.0, 1);
-	v2_draw_text(cr, "•••", 40, bot_y + bot_h * 0.48, "Sans Bold 11", pri[0], pri[1], pri[2], 0.9, 1);
-	v2_draw_text(cr, mm, 40, bot_y + bot_h * 0.66, "JetBrainsMono Nerd Font Bold 22", fg[0], fg[1], fg[2], 1.0, 1);
-	v2_draw_text(cr, ap, 40, bot_y + bot_h * 0.84, "Sans 10", mut[0], mut[1], mut[2], 0.9, 1);
+	char tstr[16];
+	snprintf(tstr, sizeof(tstr), "%02d:%02d", tm_n.tm_hour, tm_n.tm_min);
+	double tsec = (double)g_get_monotonic_time() / 1e6;
 
-	/* Mini month calendar */
-	int yr = tm_n.tm_year + 1900;
-	int mo = tm_n.tm_mon;
-	char mbuf[32];
-	if (is_zh_locale()) {
-		snprintf(mbuf, sizeof(mbuf), "%d 年 %d 月", yr, mo + 1);
+	/* 1. Alert takes over the whole capsule in grayscale. */
+	if (app->di_timer_alert) {
+		di_pill_draw_alert(cr, app, w, h, tsec);
+		return;
+	}
+	/* 2. Timer / focus: capsule replaces the clock slot. */
+	if (app->di_timer_running || app->di_focus_running) {
+		di_pill_draw_timer(cr, app, w, h, tstr, tsec);
+		return;
+	}
+	/* 3. Compact player with transport controls. */
+	if (di_pill_compact_mode(app)) {
+		di_pill_draw_compact(cr, app, w, h, tsec);
+		return;
+	}
+	/* 4. 48-bar mirrored ribbon behind the regular media / idle content. */
+	if (app->media_playing) di_pill_draw_spectrum(cr, app, w, h, tsec);
+	/* 5. Regular media row or idle clock. */
+	di_pill_draw_regular(cr, app, w, h, &tm_n, tstr, tsec);
+}
+
+/* Custom OLED Collapsed Dynamic Island Pill Renderer (grayscale redesign). */
+static void on_notch_pill_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
+	(void)area;
+	struct bar_app *app = data;
+	if (!app || w < 20 || h < 12) return;
+	sync_bar_input_region(app);
+
+	double min_t = clamp_d(app->pill_min_clock_a, 0.0, 1.0);
+	if (app->island_minimal_mode && min_t >= 0.995) {
+		time_t now = time(NULL);
+		struct tm tm_n;
+		localtime_r(&now, &tm_n);
+		char tstr[16];
+		snprintf(tstr, sizeof(tstr), "%02d:%02d", tm_n.tm_hour, tm_n.tm_min);
+		double cell = 1.6, pgap = 0.6;
+		double px_h = 7.0 * (cell + pgap) - pgap;
+		di_draw_px_text(cr, (double)w * 0.5, ((double)h - px_h) * 0.5, tstr,
+			cell, pgap, 1, false, 0.96, 0.96, 0.98, 0.98, 1);
+		return;
+	}
+	if (!app->island_minimal_mode && min_t <= 0.005) {
+		di_pill_draw_full_content(cr, app, w, h);
+		return;
+	}
+
+	/* Smooth crossfade between full pill content and centered mini pixel clock:
+	 * full content fades out gently as the capsule narrows, while the mini clock
+	 * starts emerging early so the pill never collapses empty before popping in. */
+	double ft = clamp_d(min_t / 0.72, 0.0, 1.0);
+	double full_a = 1.0 - ft * ft * (3.0 - 2.0 * ft);
+	double ct = clamp_d((min_t - 0.16) / 0.66, 0.0, 1.0);
+	double clock_a = ct * ct * (3.0 - 2.0 * ct);
+
+	if (full_a > 0.01) {
+		cairo_push_group(cr);
+		di_pill_draw_full_content(cr, app, w, h);
+		cairo_pop_group_to_source(cr);
+		cairo_paint_with_alpha(cr, full_a);
+	}
+	if (clock_a > 0.01) {
+		time_t now = time(NULL);
+		struct tm tm_n;
+		localtime_r(&now, &tm_n);
+		char tstr[16];
+		snprintf(tstr, sizeof(tstr), "%02d:%02d", tm_n.tm_hour, tm_n.tm_min);
+		double cell = 1.6, pgap = 0.6;
+		double px_h = 7.0 * (cell + pgap) - pgap;
+		double dy = (1.0 - clock_a) * 2.0;
+		di_draw_px_text(cr, (double)w * 0.5, ((double)h - px_h) * 0.5 + dy, tstr,
+			cell, pgap, 1, false, 0.96, 0.96, 0.98, 0.98 * clock_a, 1);
+	}
+}
+
+/* Floating 54px preview capsule page rendered inside island_win overlay (v86). */
+static void on_pill_preview_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
+	(void)area;
+	struct bar_app *app = data;
+	if (!app || w < 20 || h < 12) return;
+	di_pill_draw_full_content(cr, app, w, h);
+}
+
+static void on_pill_preview_clicked(GtkGestureClick *gesture, int n_press, double x, double y, gpointer data) {
+	(void)gesture; (void)n_press; (void)y;
+	struct bar_app *app = data;
+	if (!app || !app->pill_preview_area) return;
+	island_cancel_leave_timer(app);
+	if (app->di_timer_alert) {
+		app->di_timer_alert = false;
+		hide_island(app);
+		if (app->notch_pill_area) gtk_widget_queue_draw(app->notch_pill_area);
+		return;
+	}
+	if (di_pill_compact_mode(app)) {
+		double cw = (double)gtk_widget_get_width(app->pill_preview_area);
+		if (cw > 40.0 && x >= cw - 90.0) {
+			if (x < cw - 60.0) {
+				on_media_prev_clicked(NULL, app);
+			} else if (x < cw - 30.0) {
+				on_media_playpause_clicked(NULL, app);
+			} else {
+				on_media_next_clicked(NULL, app);
+			}
+			gtk_widget_queue_draw(app->pill_preview_area);
+			return;
+		}
+	}
+	/* Seamlessly expand in-place from the 54px floating preview into the full hub panel */
+	show_island(app, ISLAND_SINGLE_HUB, GTK_WIDGET(app->notch_btn));
+}
+
+static GtkWidget *build_pill_preview_page(struct bar_app *app) {
+	app->pill_preview_area = gtk_drawing_area_new();
+	gtk_widget_set_hexpand(app->pill_preview_area, TRUE);
+	gtk_widget_set_vexpand(app->pill_preview_area, TRUE);
+	gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(app->pill_preview_area),
+		on_pill_preview_draw, app, NULL);
+	GtkGesture *clk = gtk_gesture_click_new();
+	gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(clk), GDK_BUTTON_PRIMARY);
+	g_signal_connect(clk, "pressed", G_CALLBACK(on_pill_preview_clicked), app);
+	gtk_widget_add_controller(app->pill_preview_area, GTK_EVENT_CONTROLLER(clk));
+	return app->pill_preview_area;
+}
+
+static void ref_chip_set_active(GtkWidget *w, bool on) {
+	if (!w) return;
+	if (on) gtk_widget_add_css_class(w, "ref-chip-active");
+	else gtk_widget_remove_css_class(w, "ref-chip-active");
+}
+
+/* Single source of truth for which hub view is showing (0 clock, 1 media,
+ * 2 time tools) and for the floating chips' visibility / active state. */
+static void hub_apply_view(struct bar_app *app, int idx) {
+	if (!app) return;
+	bool media_on = app->media_available && app->media_track_str[0];
+	if (idx < 0 || idx > 2) idx = 0;
+	if (idx == 1 && !media_on) idx = 0;
+	if (idx == 2 && app->hub_active_tab != 2) app->hub_prev_tab = app->hub_active_tab;
+	if (idx != 1 && app->media_panel_mode != 0) app->media_panel_mode = 0;
+	app->hub_active_tab = idx;
+
+	static const char *names[3] = {"dash", "media", "time"};
+	if (app->hub_stack) {
+		gtk_stack_set_visible_child_name(GTK_STACK(app->hub_stack), names[idx]);
+	}
+	if (idx == 1) start_media_eq_capture(app);
+	if (app->hub_stack && app->hub_anim_tick == 0) {
+		app->eq_last_us = 0;
+		app->hub_anim_tick = gtk_widget_add_tick_callback(
+			app->hub_stack, on_media_eq_tick, app, NULL);
+	}
+	if (app->hub_dash_area) gtk_widget_queue_draw(app->hub_dash_area);
+	if (app->hub_media_area) gtk_widget_queue_draw(app->hub_media_area);
+	if (app->hub_time_area) gtk_widget_queue_draw(app->hub_time_area);
+
+	hub_media_panel_sync(app);
+	if (app->hub_media_ctrls) {
+		gtk_widget_set_visible(app->hub_media_ctrls,
+			idx == 1 && app->media_panel_mode == 0);
+	}
+	if (app->hub_chips) gtk_widget_set_visible(app->hub_chips, idx != 2);
+	if (app->hub_back_chip) gtk_widget_set_visible(app->hub_back_chip, idx == 2);
+	if (app->hub_lyrics_btn) {
+		gtk_widget_set_visible(app->hub_lyrics_btn,
+			idx != 2 && media_on && app->media_lyrics_enabled);
+		ref_chip_set_active(app->hub_lyrics_btn, idx == 1 && app->show_lyrics);
+	}
+	if (app->hub_clock_chip) {
+		gtk_widget_set_visible(app->hub_clock_chip, idx != 2 && media_on);
+		gtk_button_set_label(GTK_BUTTON(app->hub_clock_chip),
+			idx == 0 ? "󰝚" : "󰥔");
+		ref_chip_set_active(app->hub_clock_chip, idx == 0);
+	}
+	if (app->hub_mixer_btn) {
+		gtk_widget_set_visible(app->hub_mixer_btn, idx == 1);
+		ref_chip_set_active(app->hub_mixer_btn, app->media_panel_mode == 1);
+	}
+	if (app->hub_queue_btn) {
+		gtk_widget_set_visible(app->hub_queue_btn, idx == 1);
+		ref_chip_set_active(app->hub_queue_btn, app->media_panel_mode == 2);
+	}
+	if (app->hub_time_chip) {
+		gtk_widget_set_visible(app->hub_time_chip, idx != 2);
+		ref_chip_set_active(app->hub_time_chip, idx == 2);
+	}
+	if (app->hub_pin_chip) {
+		ref_chip_set_active(app->hub_pin_chip, app->island_pinned);
+	}
+}
+
+static void on_hub_tab_clicked(GtkButton *btn, gpointer data) {
+	struct bar_app *app = data;
+	int idx = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "hub-tab"));
+	if (app->island_page != ISLAND_SINGLE_HUB) {
+		show_island(app, ISLAND_SINGLE_HUB, GTK_WIDGET(btn));
+	}
+	hub_apply_view(app, idx);
+}
+
+/* Tab 0: OLED Pixel-Art Rolling Clock + Compact Telemetry + 3-Column 20-Segment BarMeters */
+static void on_hub_dash_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
+	(void)area;
+	struct bar_app *app = data;
+	double margin = 20.0, top = 52.0, bottom = 18.0;
+	double meter_w = 164.0, gap = 18.0;
+	double left_x = margin;
+	double left_w = fmax(240.0, (double)w - margin * 2.0 - meter_w - gap);
+	double cxm = left_x + left_w * 0.5;
+
+	/* Ensure clock digits initialized */
+	time_t now = time(NULL);
+	struct tm tm_n;
+	localtime_r(&now, &tm_n);
+	if (app->di_clk_curr[0] == '\0') {
+		snprintf(app->di_clk_curr, sizeof(app->di_clk_curr), "%02d%02d%02d",
+			tm_n.tm_hour % 100, tm_n.tm_min % 100, tm_n.tm_sec % 100);
+		memcpy(app->di_clk_prev, app->di_clk_curr, 7);
+		for (int i = 0; i < 6; i++) app->di_clk_roll[i] = 1.0;
+	}
+
+	/* Giant 5x7 Pixel Clock: HH:MM + smaller SS on right, date strip below.
+	 * Geometry mirrors PixelClock.qml: cell 8, gap 2, seconds 4/1.4. */
+	double cell = 8.2, pgap = 2.2;
+	double step = cell + pgap;
+	double scell = 4.2, sgap = 1.4;
+	double sstep = scell + sgap;
+
+	double hh_w = (5 + 1 + 5) * step - pgap;
+	double col_w = 2 * step - pgap;
+	double mm_w = (5 + 1 + 5) * step - pgap;
+	double ss_w = (5 + 1 + 5) * sstep - sgap;
+	double total_clk_w = hh_w + step + col_w + step + mm_w + 12.0 + ss_w;
+	double clk_x = cxm - total_clk_w * 0.5;
+	double clk_y = top + 52.0;
+
+	/* H0, H1 */
+	di_draw_px_glyph_roll(cr, clk_x, clk_y, app->di_clk_prev[0], app->di_clk_curr[0],
+		app->di_clk_roll[0], cell, pgap, true, 0.96, 0.96, 0.96, 0.98);
+	di_draw_px_glyph_roll(cr, clk_x + 6.0 * step, clk_y, app->di_clk_prev[1], app->di_clk_curr[1],
+		app->di_clk_roll[1], cell, pgap, true, 0.96, 0.96, 0.96, 0.98);
+
+	/* Pulsing Colon */
+	double colon_x = clk_x + hh_w + step;
+	double colon_a = 0.55 + 0.45 * (0.5 + 0.5 * sin(app->di_shimmer_phase * 1.4));
+	di_draw_px_glyph_roll(cr, colon_x, clk_y, ':', ':', 1.0, cell, pgap, true,
+		0.92, 0.92, 0.92, colon_a);
+
+	/* M0, M1 */
+	double mm_x = colon_x + col_w + step;
+	di_draw_px_glyph_roll(cr, mm_x, clk_y, app->di_clk_prev[2], app->di_clk_curr[2],
+		app->di_clk_roll[2], cell, pgap, true, 0.96, 0.96, 0.96, 0.98);
+	di_draw_px_glyph_roll(cr, mm_x + 6.0 * step, clk_y, app->di_clk_prev[3], app->di_clk_curr[3],
+		app->di_clk_roll[3], cell, pgap, true, 0.96, 0.96, 0.96, 0.98);
+
+	/* Smaller Seconds S0, S1 aligned to bottom of HH:MM */
+	double ss_x = mm_x + mm_w + 12.0;
+	double main_h = 7.0 * step - pgap;
+	double sec_h = 7.0 * sstep - sgap;
+	double ss_y = clk_y + main_h - sec_h;
+	di_draw_px_glyph_roll(cr, ss_x, ss_y, app->di_clk_prev[4], app->di_clk_curr[4],
+		app->di_clk_roll[4], scell, sgap, true, 0.55, 0.55, 0.55, 0.95);
+	di_draw_px_glyph_roll(cr, ss_x + 6.0 * sstep, ss_y, app->di_clk_prev[5], app->di_clk_curr[5],
+		app->di_clk_roll[5], scell, sgap, true, 0.55, 0.55, 0.55, 0.95);
+
+	/* Pixel-Art Date Strip underneath: "PERŞEMBE · 06 AĞUSTOS" like the
+	 * reference (English when the locale is neither Turkish nor Chinese). */
+	static const char *const days_en[7] = {"SUNDAY","MONDAY","TUESDAY","WEDNESDAY","THURSDAY","FRIDAY","SATURDAY"};
+	static const char *const mons_en[12] = {
+		"JANUARY","FEBRUARY","MARCH","APRIL","MAY","JUNE",
+		"JULY","AUGUST","SEPTEMBER","OCTOBER","NOVEMBER","DECEMBER"
+	};
+	static const char *const days_tr[7] = {
+		"PAZAR","PAZARTESİ","SALI","ÇARŞAMBA","PERŞEMBE","CUMA","CUMARTESİ"
+	};
+	static const char *const mons_tr[12] = {
+		"OCAK","ŞUBAT","MART","NİSAN","MAYIS","HAZİRAN",
+		"TEMMUZ","AĞUSTOS","EYLÜL","EKİM","KASIM","ARALIK"
+	};
+	const char *loc = getenv("LC_ALL");
+	if (!loc || !loc[0]) loc = getenv("LANG");
+	bool tr_locale = loc && g_ascii_strncasecmp(loc, "tr", 2) == 0;
+	char date_px[64];
+	snprintf(date_px, sizeof(date_px), "%s · %02d %s",
+		tr_locale ? days_tr[tm_n.tm_wday % 7] : days_en[tm_n.tm_wday % 7],
+		tm_n.tm_mday,
+		tr_locale ? mons_tr[tm_n.tm_mon % 12] : mons_en[tm_n.tm_mon % 12]);
+	di_draw_px_text(cr, cxm, clk_y + main_h + 30.0, date_px,
+		2.8, 1.0, 1, false, 0.56, 0.56, 0.56, 0.94, 1);
+
+	/* Right: 3-Column 20-Segment Interactive Vertical BarMeters */
+	di_draw_barmeters(cr, app, (double)w - margin - meter_w, top, meter_w,
+		(double)h - top - bottom);
+}
+
+/* Tab 1: OLED Media Player (Rounded Art + Mirrored CAVA Spectrum + Progress + BarMeters) */
+#define LYRIC_LAYOUT_CACHE_N 8
+struct lyric_layout_entry {
+	char *txt;
+	char *font;
+	double max_w;
+	PangoLayout *pl;
+	guint64 stamp;
+};
+static struct lyric_layout_entry lyric_layout_cache[LYRIC_LAYOUT_CACHE_N];
+static guint64 lyric_layout_tick;
+
+static void di_draw_lyrics_line(cairo_t *cr, const char *txt, double cx, double cy,
+		double max_w, const char *font, double r, double g, double b, double a) {
+	if (!txt || !txt[0]) return;
+	PangoLayout *pl = NULL;
+	int slot = -1, oldest = 0;
+	guint64 oldest_stamp = G_MAXUINT64;
+	for (int i = 0; i < LYRIC_LAYOUT_CACHE_N; i++) {
+		struct lyric_layout_entry *e = &lyric_layout_cache[i];
+		if (!e->pl) { oldest = i; oldest_stamp = 0; break; }
+		if (fabs(e->max_w - max_w) < 0.01 && strcmp(e->txt, txt) == 0 &&
+				strcmp(e->font, font) == 0) {
+			slot = i;
+			break;
+		}
+		if (e->stamp < oldest_stamp) { oldest_stamp = e->stamp; oldest = i; }
+	}
+	if (slot >= 0) {
+		struct lyric_layout_entry *e = &lyric_layout_cache[slot];
+		pl = e->pl;
+		pango_cairo_update_layout(cr, pl);
+		e->stamp = ++lyric_layout_tick;
 	} else {
-		static const char *const en_months[12] = {
-			"Jan", "Feb", "Mar", "Apr", "May", "Jun",
-			"Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
-		};
-		snprintf(mbuf, sizeof(mbuf), "%s %d", en_months[mo % 12], yr);
+		struct lyric_layout_entry *e = &lyric_layout_cache[oldest];
+		if (e->pl) {
+			g_object_unref(e->pl);
+			g_free(e->txt);
+			g_free(e->font);
+			memset(e, 0, sizeof(*e));
+		}
+		pl = pango_cairo_create_layout(cr);
+		PangoFontDescription *fd = pango_font_description_from_string(font);
+		pango_layout_set_font_description(pl, fd);
+		pango_font_description_free(fd);
+		pango_layout_set_text(pl, txt, -1);
+		pango_layout_set_width(pl, (int)(max_w * PANGO_SCALE));
+		pango_layout_set_alignment(pl, PANGO_ALIGN_CENTER);
+		pango_layout_set_ellipsize(pl, PANGO_ELLIPSIZE_END);
+		pango_layout_set_single_paragraph_mode(pl, TRUE);
+		e->txt = g_strdup(txt);
+		e->font = g_strdup(font);
+		e->max_w = max_w;
+		e->pl = pl;
+		e->stamp = ++lyric_layout_tick;
 	}
-	double gx = 84.0;
-	double gw = cal_w - gx - 12.0;
-	v2_draw_text(cr, mbuf, gx + gw * 0.5, bot_y + 20, "Sans Bold 12", fg[0], fg[1], fg[2], 1.0, 1);
-	static const char *const dows_zh[7] = {"日", "一", "二", "三", "四", "五", "六"};
-	static const char *const dows_en[7] = {"Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"};
-	const char *const *dows = is_zh_locale() ? dows_zh : dows_en;
-	double cell_w = gw / 7.0;
-	for (int d = 0; d < 7; d++) {
-		v2_draw_text(cr, dows[d], gx + cell_w * (d + 0.5), bot_y + 42,
-			"Sans 10", mut[0], mut[1], mut[2], 0.85, 1);
+	int ph = 0;
+	pango_layout_get_pixel_size(pl, NULL, &ph);
+	cairo_set_source_rgba(cr, r, g, b, a);
+	cairo_move_to(cr, cx - max_w * 0.5, cy - ph * 0.5);
+	pango_cairo_show_layout(cr, pl);
+}
+
+static void di_draw_lyrics(cairo_t *cr, struct bar_app *app, double x, double w,
+		double cy, double area_h) {
+	(void)area_h;
+	double cx = x + w * 0.5;
+	double max_w = fmax(80.0, w - 16.0);
+	if (app->lyric_loading) {
+		di_draw_lyrics_line(cr, TR("正在搜索歌词…", "Searching lyrics…"), cx, cy,
+			max_w, "Bricolage Grotesque Italic 8.5", 0.55, 0.55, 0.55, 0.92);
+		return;
 	}
-	struct tm first = { .tm_year = yr - 1900, .tm_mon = mo, .tm_mday = 1 };
-	mktime(&first);
-	int start_col = first.tm_wday;
-	int mdays[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
-	if ((yr % 4 == 0 && yr % 100 != 0) || yr % 400 == 0) mdays[1] = 29;
-	int n_days = mdays[mo];
-	double cell_h = (bot_h - 62.0) / 6.0;
-	for (int d = 1; d <= n_days; d++) {
-		int pos = start_col + d - 1;
-		int col = pos % 7, row = pos / 7;
-		double cx = gx + cell_w * (col + 0.5);
-		double cy = bot_y + 62.0 + cell_h * (row + 0.45);
-		bool is_today = (d == tm_n.tm_mday);
-		if (is_today) {
-			cairo_set_source_rgba(cr, pri[0], pri[1], pri[2], 0.95);
-			cairo_arc(cr, cx, cy, 11.0, 0.0, 2.0 * M_PI);
+	if (!app->lyric_available || app->lyric_count <= 0) {
+		di_draw_lyrics_line(cr, TR("未找到歌词", "No lyrics found"), cx, cy,
+			max_w, "Bricolage Grotesque Italic 8.5", 0.55, 0.55, 0.55, 0.92);
+		return;
+	}
+	if (!app->lyric_synced) {
+		di_draw_lyrics_line(cr, TR("歌词没有时间轴", "Lyrics are not synced"), cx, cy,
+			max_w, "Bricolage Grotesque Italic 8.5", 0.55, 0.55, 0.55, 0.92);
+		return;
+	}
+	int idx = -1;
+	double pos = app->media_pos_sec + 0.25;
+	for (int i = 0; i < app->lyric_count; i++) {
+		if (app->lyric_lines[i].t <= pos) idx = i;
+		else break;
+	}
+	if (idx < 0) idx = 0;
+	const char *prev = (idx > 0) ? app->lyric_lines[idx - 1].text : "";
+	const char *cur = (idx < app->lyric_count) ? app->lyric_lines[idx].text : "";
+	const char *next = (idx + 1 < app->lyric_count) ? app->lyric_lines[idx + 1].text : "";
+	di_draw_lyrics_line(cr, prev, cx, cy - 21.0, max_w, "Bricolage Grotesque 7",
+		0.58, 0.58, 0.58, 0.72);
+	di_draw_lyrics_line(cr, cur, cx, cy, max_w, "Bricolage Grotesque Bold 10",
+		0.97, 0.97, 0.97, 0.98);
+	di_draw_lyrics_line(cr, next, cx, cy + 21.0, max_w, "Bricolage Grotesque 7",
+		0.58, 0.58, 0.58, 0.72);
+}
+
+static void on_device_card_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h,
+		gpointer data) {
+	(void)area;
+	struct bar_app *app = data;
+	if (!app) return;
+	/* The outer island card already paints the dark rounded surface + border;
+	 * keep this page transparent so it never reads as a second stacked card. */
+
+	bool on = app->device_event_on;
+	bool mic = (app->device_event_type == 1);
+	double cy = (double)h * 0.5;
+	double bx = 24.0, bs = 44.0, by = cy - bs * 0.5;
+
+	/* Concentric outline around the icon plate (reference device card). */
+	cairo_rounded_rect(cr, bx - 5.0, by - 5.0, bs + 10.0, bs + 10.0, 18.0);
+	cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, on ? 0.10 : 0.06);
+	cairo_set_line_width(cr, 1.0);
+	cairo_stroke(cr);
+
+	/* Grayscale plate: light plate + dark ink when the device is in use,
+	 * dark plate + muted light ink when it is off. No green / accent colour. */
+	cairo_rounded_rect(cr, bx, by, bs, bs, 14.0);
+	if (on) cairo_set_source_rgba(cr, 0.955, 0.955, 0.965, 0.98);
+	else cairo_set_source_rgba(cr, 0.16, 0.16, 0.16, 0.96);
+	cairo_fill(cr);
+	if (!on) {
+		cairo_rounded_rect(cr, bx + 0.5, by + 0.5, bs - 1.0, bs - 1.0, 14.0);
+		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.10);
+		cairo_set_line_width(cr, 1.0);
+		cairo_stroke(cr);
+	}
+
+	cairo_save(cr);
+	cairo_set_line_width(cr, 2.1);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+	if (on) cairo_set_source_rgba(cr, 0.085, 0.085, 0.085, 0.96);
+	else cairo_set_source_rgba(cr, 0.72, 0.72, 0.72, 0.92);
+	double icx = bx + bs * 0.5;
+	if (mic) {
+		cairo_rounded_rect(cr, icx - 5.0, by + 9.5, 10.0, 15.5, 5.0);
+		cairo_stroke(cr);
+		cairo_arc(cr, icx, by + 21.5, 9.0, 0.0, M_PI);
+		cairo_stroke(cr);
+		cairo_move_to(cr, icx, by + 30.5);
+		cairo_line_to(cr, icx, by + 35.5);
+		cairo_stroke(cr);
+		cairo_move_to(cr, icx - 5.0, by + 35.5);
+		cairo_line_to(cr, icx + 5.0, by + 35.5);
+		cairo_stroke(cr);
+	} else {
+		cairo_rounded_rect(cr, bx + 10.0, by + 16.0, bs - 20.0, 14.0, 4.0);
+		cairo_stroke(cr);
+		cairo_arc(cr, icx, by + 23.0, 4.8, 0.0, 2.0 * M_PI);
+		cairo_stroke(cr);
+		cairo_move_to(cr, bx + 16.0, by + 16.0);
+		cairo_line_to(cr, bx + 19.5, by + 11.0);
+		cairo_line_to(cr, bx + 24.5, by + 11.0);
+		cairo_line_to(cr, bx + 28.0, by + 16.0);
+		cairo_stroke(cr);
+	}
+	cairo_restore(cr);
+
+	const char *title;
+	char sub[128];
+	if (mic) {
+		title = on ? TR("麦克风已开启", "Microphone active")
+			: TR("麦克风已关闭", "Microphone off");
+		snprintf(sub, sizeof(sub), "%s",
+			on ? TR("有应用正在使用麦克风", "An app is using the microphone")
+			   : TR("音频输入已停止", "Audio input stopped"));
+	} else {
+		title = on ? TR("摄像头已开启", "Camera in use")
+			: TR("摄像头已关闭", "Camera turned off");
+		snprintf(sub, sizeof(sub), "%s",
+			on ? TR("有应用正在使用摄像头", "An app is capturing video")
+			   : TR("视频流已停止", "Video stream ended"));
+	}
+	double tx = bx + bs + 18.0;
+	v2_draw_text(cr, title, tx, cy - 11.0, "Bricolage Grotesque Bold 11.25",
+		on ? 0.98 : 0.88, on ? 0.98 : 0.88, on ? 0.98 : 0.92, 0.98, 0);
+	v2_draw_text_ellip(cr, sub, tx, cy + 13.0, (double)w - tx - 22.0,
+		"Bricolage Grotesque 8.25", 0.60, 0.60, 0.60, 0.94, 0);
+}
+
+static void di_draw_mixer_panel(cairo_t *cr, struct bar_app *app, int w, int h) {
+	guint n = app->app_streams ? app->app_streams->len : 0;
+	char hdr[96];
+	if (n > 0) snprintf(hdr, sizeof(hdr), TR("每应用音量  ·  %u 个音频流", "APP VOLUME  ·  %u STREAMS"), n);
+	else snprintf(hdr, sizeof(hdr), "%s", TR("每应用音量", "APP VOLUME"));
+	v2_draw_text(cr, hdr, 24.0, 28.0,
+		"Bricolage Grotesque Bold 11.5", 0.90, 0.90, 0.93, 0.96, 0);
+
+	if (n == 0) {
+		cairo_rounded_rect(cr, 20.0, 56.0, (double)w - 40.0, (double)h - 76.0, 16.0);
+		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.035);
+		cairo_fill(cr);
+		v2_draw_text(cr, "󰖁", (double)w * 0.5, (double)h * 0.44,
+			"JetBrainsMono Nerd Font 26", 0.46, 0.46, 0.50, 0.90, 1);
+		v2_draw_text(cr, TR("暂无正在播放音频的应用", "No apps are playing audio"),
+			(double)w * 0.5, (double)h * 0.58, "Bricolage Grotesque 11.5", 0.56, 0.56, 0.60, 0.92, 1);
+		return;
+	}
+
+	double row_y = 54.0, row_h = 44.0;
+	int max_rows = (int)(((double)h - row_y - 12.0) / row_h);
+	if (max_rows < 1) max_rows = 1;
+	for (guint i = 0; i < n && (int)i < max_rows; i++) {
+		struct app_stream *s = g_ptr_array_index(app->app_streams, i);
+		double ry = row_y + (double)i * row_h;
+		double cy = ry + row_h * 0.5;
+		bool dragging = ((int)i == app->mixer_drag_row);
+
+		/* Sleek per-app row card */
+		cairo_rounded_rect(cr, 20.0, ry + 3.0, (double)w - 40.0, row_h - 6.0, 12.0);
+		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, dragging ? 0.095 : 0.045);
+		cairo_fill(cr);
+
+		/* Active indicator dot + app name */
+		cairo_arc(cr, 34.0, cy, 3.0, 0.0, 2.0 * M_PI);
+		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, (s->active && !s->muted) ? 0.92 : 0.24);
+		cairo_fill(cr);
+		v2_draw_text_ellip(cr, s->name, 46.0, cy, 152.0, "Bricolage Grotesque Bold 11.5",
+			s->muted ? 0.52 : 0.94, s->muted ? 0.52 : 0.94, s->muted ? 0.56 : 0.97, 0.96, 0);
+
+		/* Smooth pill volume slider with glowing handle */
+		double bx = 212.0, bw = fmax(60.0, (double)w - bx - 112.0);
+		double fill = clamp_d((double)s->volume / 100.0, 0.0, 1.0);
+		cairo_rounded_rect(cr, bx, cy - 3.5, bw, 7.0, 3.5);
+		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.12);
+		cairo_fill(cr);
+		if (fill > 0.005) {
+			cairo_rounded_rect(cr, bx, cy - 3.5, bw * fill, 7.0, 3.5);
+			cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, s->muted ? 0.30 : 0.94);
 			cairo_fill(cr);
 		}
-		char db[16];
-		snprintf(db, sizeof(db), "%d", d);
-		v2_draw_text(cr, db, cx, cy, "JetBrainsMono Nerd Font 10.5",
-			is_today ? m->on_primary[0] : fg[0],
-			is_today ? m->on_primary[1] : fg[1],
-			is_today ? m->on_primary[2] : fg[2], 1.0, 1);
-	}
-
-	/* 3 Circular Gauges column (CPU / RAM / Disk) */
-	double gcx = cal_w + gap + 39.0;
-	double gauges[3] = { app->cpu_pct / 100.0, app->ram_pct / 100.0, app->disk_pct / 100.0 };
-	const char *glbls[3] = { "CPU", "RAM", "DSK" };
-	for (int i = 0; i < 3; i++) {
-		double gcy = bot_y + (bot_h / 3.0) * (i + 0.5);
-		cairo_rounded_rect(cr, cal_w + gap, bot_y + (bot_h / 3.0) * i + 2, 78.0, (bot_h / 3.0) - 4, 14.0);
-		cairo_set_source_rgba(cr, bg[0], bg[1], bg[2], 0.92);
+		double kx = bx + bw * fill;
+		cairo_arc(cr, kx, cy, dragging ? 6.5 : 5.2, 0.0, 2.0 * M_PI);
+		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, s->muted ? 0.45 : 0.98);
 		cairo_fill(cr);
-		v2_draw_ring(cr, gcx, gcy, 22.0, 4.0, gauges[i], pri, mut);
-		v2_draw_text(cr, glbls[i], gcx, gcy, "JetBrainsMono Nerd Font Bold 9.5", fg[0], fg[1], fg[2], 0.92, 1);
+
+		/* Percentage readout */
+		char vbuf[16];
+		snprintf(vbuf, sizeof(vbuf), "%d%%", s->volume);
+		v2_draw_text(cr, vbuf, (double)w - 66.0, cy,
+			"JetBrainsMono Nerd Font Bold 10.5", 0.72, 0.72, 0.76, 0.94, 2);
+
+		/* Circular mute toggle button */
+		double mx = (double)w - 38.0;
+		cairo_arc(cr, mx, cy, 13.0, 0.0, 2.0 * M_PI);
+		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, s->muted ? 0.16 : 0.07);
+		cairo_fill(cr);
+		v2_draw_text(cr, s->muted ? "󰖁" : "󰕾", mx, cy,
+			"JetBrainsMono Nerd Font 12.5",
+			s->muted ? 0.56 : 0.94, s->muted ? 0.56 : 0.94, s->muted ? 0.60 : 0.97, 0.96, 1);
+	}
+	if (n > (guint)max_rows) {
+		char more[96];
+		snprintf(more, sizeof(more), TR("还有 %u 个应用…", "+%u more apps…"), n - (guint)max_rows);
+		v2_draw_text(cr, more, (double)w - 24.0, (double)h - 10.0,
+			"Bricolage Grotesque 10", 0.50, 0.50, 0.56, 0.88, 2);
+	}
+}
+
+static void di_draw_queue_panel(cairo_t *cr, struct bar_app *app, int w, int h) {
+	guint n = app->queue_tracks ? app->queue_tracks->len : 0;
+	char hdr[96];
+	if (n > 0) snprintf(hdr, sizeof(hdr), TR("播放列表  ·  %u 首", "PLAYLIST  ·  %u TRACKS"), n);
+	else snprintf(hdr, sizeof(hdr), "%s", TR("播放列表", "PLAYLIST"));
+	v2_draw_text(cr, hdr, 24.0, 28.0,
+		"Bricolage Grotesque Bold 11.5", 0.90, 0.90, 0.93, 0.96, 0);
+
+	if (app->queue_busy && !app->queue_loaded) {
+		v2_draw_text(cr, TR("正在读取播放列表…", "Loading playlist…"),
+			(double)w * 0.5, (double)h * 0.52, "Bricolage Grotesque 11.5", 0.58, 0.58, 0.64, 0.92, 1);
+		return;
+	}
+	if (!app->queue_supported || n == 0) {
+		cairo_rounded_rect(cr, 20.0, 56.0, (double)w - 40.0, (double)h - 76.0, 16.0);
+		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.035);
+		cairo_fill(cr);
+		v2_draw_text(cr, "󰐑", (double)w * 0.5, (double)h * 0.42,
+			"JetBrainsMono Nerd Font 26", 0.46, 0.46, 0.50, 0.90, 1);
+		const char *msg = !app->queue_supported
+			? TR("当前播放器未暴露 MPRIS 播放列表接口", "Player does not expose MPRIS TrackList")
+			: TR("播放列表为空", "Playlist is empty");
+		v2_draw_text(cr, msg, (double)w * 0.5, (double)h * 0.56,
+			"Bricolage Grotesque 11.5", 0.62, 0.62, 0.66, 0.94, 1);
+		if (app->media_track_str[0]) {
+			char cur[180];
+			snprintf(cur, sizeof(cur), TR("正在播放：%s", "Now playing: %s"), app->media_track_str);
+			v2_draw_text_ellip(cr, cur, (double)w * 0.5, (double)h * 0.68, (double)w - 96.0,
+				"Bricolage Grotesque 10.5", 0.48, 0.48, 0.54, 0.88, 1);
+		}
+		return;
 	}
 
-	/* Right Media Player Card */
-	double rx = l_w + gap;
-	cairo_rounded_rect(cr, rx, 0, r_w, (double)h, 18.0);
-	cairo_set_source_rgba(cr, bg[0], bg[1], bg[2], 0.94);
+	double row_y = 54.0, row_h = 42.0;
+	int max_rows = (int)(((double)h - row_y - 14.0) / row_h);
+	if (max_rows < 1) max_rows = 1;
+	for (guint i = 0; i < n && (int)i < max_rows; i++) {
+		struct queue_track *t = g_ptr_array_index(app->queue_tracks, i);
+		double ry = row_y + (double)i * row_h;
+		bool is_cur = (app->media_track_str[0] && t->title[0] &&
+			strcmp(app->media_track_str, t->title) == 0);
+
+		cairo_rounded_rect(cr, 20.0, ry + 3.0, (double)w - 40.0, row_h - 6.0, 12.0);
+		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, is_cur ? 0.11 : 0.042);
+		cairo_fill(cr);
+
+		char num[16];
+		snprintf(num, sizeof(num), "%02u", i + 1);
+		v2_draw_text(cr, is_cur ? "󰐊" : num, 40.0, ry + row_h * 0.5,
+			"JetBrainsMono Nerd Font Bold 10.5",
+			is_cur ? 0.98 : 0.52, is_cur ? 0.98 : 0.52, is_cur ? 1.0 : 0.58, 0.94, 1);
+		v2_draw_text_ellip(cr, t->title[0] ? t->title : "—", 60.0,
+			t->artist[0] ? (ry + 15.0) : (ry + row_h * 0.5),
+			(double)w - 96.0, "Bricolage Grotesque Bold 11.5",
+			0.95, 0.95, 0.98, 0.96, 0);
+		if (t->artist[0]) {
+			v2_draw_text_ellip(cr, t->artist, 60.0, ry + 30.0,
+				(double)w - 96.0, "Bricolage Grotesque 10", 0.56, 0.56, 0.62, 0.90, 0);
+		}
+	}
+	if (n > (guint)max_rows) {
+		char more[64];
+		snprintf(more, sizeof(more), TR("还有 %u 首…", "+%u more…"), n - (guint)max_rows);
+		v2_draw_text(cr, more, (double)w - 24.0, (double)h - 10.0,
+			"Bricolage Grotesque 10", 0.50, 0.50, 0.56, 0.88, 2);
+	}
+}
+
+static void on_call_card_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h,
+		gpointer data) {
+	(void)area;
+	struct bar_app *app = data;
+	if (!app) return;
+	/* The outer island card already paints the dark rounded surface + border;
+	 * this page stays transparent so the ring / buttons float on that card. */
+
+	const char *appname = app->call_app[0] ? app->call_app : TR("通话", "Call");
+	const char *title = app->call_title[0] ? app->call_title : TR("语音通话", "Voice call");
+	bool big = app->call_ringing && !app->call_answering;
+	if (big) {
+		double cx = (double)w * 0.5;
+		double icy = 64.0;
+		/* Grayscale radar rings: alpha pulse only, no accent colour. */
+		for (int i = 0; i < 3; i++) {
+			double p = fmod(app->call_phase * 0.55 + (double)i / 3.0, 1.0);
+			double r = 31.0 + p * 24.0;
+			cairo_arc(cr, cx, icy, r, 0.0, 2.0 * M_PI);
+			cairo_set_source_rgba(cr, 0.92, 0.92, 0.92, (1.0 - p) * 0.34);
+			cairo_set_line_width(cr, 1.4);
+			cairo_stroke(cr);
+		}
+		/* 62px dark circular plate with a white handset + incoming arrow. */
+		cairo_arc(cr, cx, icy, 31.0, 0.0, 2.0 * M_PI);
+		cairo_set_source_rgba(cr, 0.13, 0.13, 0.13, 0.97);
+		cairo_fill_preserve(cr);
+		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.15);
+		cairo_set_line_width(cr, 1.0);
+		cairo_stroke(cr);
+		ref_svg_draw(cr, ref_svg_phone(true), cx - 13.0, icy - 13.0, 26.0, 26.0,
+			0.98, 0.98, 0.98, 0.98);
+
+		di_draw_lyrics_line(cr, title, cx, 118.0, (double)w - 40.0,
+			"Bricolage Grotesque Bold 12.75", 0.97, 0.97, 0.97, 0.98);
+		char sub[256];
+		snprintf(sub, sizeof(sub), "%s · %s", appname,
+			TR("来电", "Incoming call"));
+		di_draw_lyrics_line(cr, sub, cx, 142.0, (double)w - 44.0,
+			"Bricolage Grotesque 8.25", 0.60, 0.60, 0.60, 0.94);
+
+		/* Action buttons stay at the hit-test geometry used by
+		 * on_call_card_pressed(): x = w/2 +- 52, y = h - 64, r = 24. */
+		double by = (double)h - 64.0;
+		double ax = (double)w * 0.5 - 52.0;
+		double dx = (double)w * 0.5 + 52.0;
+		bool can_acc = app->call_accept_id[0] != '\0';
+		bool can_dec = app->call_decline_id[0] != '\0';
+		/* Reference semantic exception: green accept / red decline. */
+		cairo_arc(cr, ax, by, 24.0, 0.0, 2.0 * M_PI);
+		cairo_set_source_rgba(cr, 0.155, 0.43, 0.26, can_acc ? 0.96 : 0.32);
+		cairo_fill(cr);
+		ref_svg_draw(cr, ref_svg_phone(false), ax - 9.0, by - 9.0, 18.0, 18.0,
+			1.0, 1.0, 1.0, can_acc ? 0.98 : 0.50);
+		cairo_arc(cr, dx, by, 24.0, 0.0, 2.0 * M_PI);
+		cairo_set_source_rgba(cr, 0.48, 0.20, 0.21, can_dec ? 0.96 : 0.32);
+		cairo_fill(cr);
+		ref_svg_draw(cr, ref_svg_hangup(), dx - 10.0, by - 10.0, 20.0, 20.0,
+			1.0, 1.0, 1.0, can_dec ? 0.98 : 0.50);
+		v2_draw_text(cr, TR("接听", "Accept"), ax, by + 36.0,
+			"Bricolage Grotesque 7.9", 0.76, 0.76, 0.76, 0.94, 1);
+		v2_draw_text(cr, TR("拒绝", "Decline"), dx, by + 36.0,
+			"Bricolage Grotesque 7.9", 0.76, 0.76, 0.76, 0.94, 1);
+	} else {
+		double cy = (double)h * 0.5;
+		double icx = 44.0;
+		double tx = 82.0;
+		double tw = (double)w - tx - 62.0;
+		cairo_arc(cr, icx, cy, 25.0, 0.0, 2.0 * M_PI);
+		cairo_set_source_rgba(cr, 0.13, 0.13, 0.13, 0.97);
+		cairo_fill_preserve(cr);
+		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.15);
+		cairo_set_line_width(cr, 1.0);
+		cairo_stroke(cr);
+		ref_svg_draw(cr, ref_svg_phone(false), icx - 11.0, cy - 11.0, 22.0, 22.0,
+			0.98, 0.98, 0.98, 0.98);
+		char appup[96];
+		g_strlcpy(appup, appname, sizeof(appup));
+		for (char *p = appup; *p; p++) *p = (char)g_ascii_toupper(*p);
+		ref_draw_text_spaced(cr, appup, tx, 34.0, tw,
+			"Bricolage Grotesque DemiBold 7.1", 1.1, 0.60, 0.60, 0.60, 0.94, 0);
+		v2_draw_text_ellip(cr, title, tx, 58.0, tw,
+			"Bricolage Grotesque Bold 12", 0.97, 0.97, 0.97, 0.98, 0);
+		char dur[64];
+		if (app->call_active && app->call_start_us > 0) {
+			gint64 secs = (g_get_monotonic_time() - app->call_start_us) / G_USEC_PER_SEC;
+			if (secs < 0) secs = 0;
+			long hh = (long)(secs / 3600);
+			long mm = (long)((secs % 3600) / 60);
+			long ss = (long)(secs % 60);
+			if (hh > 0) snprintf(dur, sizeof(dur), "%ld:%02ld:%02ld", hh, mm, ss);
+			else snprintf(dur, sizeof(dur), "%02ld:%02ld", mm, ss);
+		} else if (app->call_answering) {
+			snprintf(dur, sizeof(dur), "%s", TR("正在连接…", "Connecting…"));
+		} else {
+			dur[0] = '\0';
+		}
+		if (dur[0]) {
+			v2_draw_text(cr, dur, tx, 82.0, "Bricolage Grotesque 8.25",
+				0.60, 0.60, 0.60, 0.94, 0);
+		}
+	}
+	/* Manual close / hang-up chip; on_call_card_pressed() accepts
+	 * x >= w-44 && y <= 40, which covers the whole 26px chip at (w-28, 26). */
+	ref_draw_close_chip(cr, (double)w - 28.0, 26.0, 13.0, 0.06, 0.58);
+}
+
+/* Portrait 168x254 album-art card: cover-fill crop, bottom scrim and the
+ * title/player caption over it, as in the reference media panel. */
+static void di_draw_cover_card(cairo_t *cr, struct bar_app *app, double x, double y,
+		double w, double h, double r) {
+	cairo_save(cr);
+	cairo_rounded_rect(cr, x, y, w, h, r);
+	cairo_clip(cr);
+	cairo_set_source_rgb(cr, 0.055, 0.055, 0.055);
+	cairo_paint(cr);
+	if (app->media_art_tex) {
+		media_art_paint(cr, app, x, y, w, h, 1);
+	} else {
+		v2_draw_text(cr, "󰝚", x + w * 0.5, y + h * 0.38, "JetBrainsMono Nerd Font 46",
+			0.26, 0.26, 0.26, 0.95, 1);
+	}
+	/* Flat bottom scrim so the caption stays legible over any art. */
+	cairo_rectangle(cr, x, y + h * 0.60, w, h * 0.40);
+	cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.82);
 	cairo_fill(cr);
-	v2_draw_ring(cr, rx + r_w * 0.5, 96, 56, 3.5,
-		(app->media_len_sec > 1.0) ? (app->media_pos_sec / app->media_len_sec) : 0.42, pri, mut);
-	v2_draw_cover_circle(cr, app, rx + r_w * 0.5, 96, 48);
+
 	const char *title = app->media_track_str[0] ? app->media_track_str : TR("暂无播放", "Nothing Playing");
-	const char *artist = app->media_artist_str[0] ? app->media_artist_str : "";
-	v2_draw_text_ellip(cr, title, rx + r_w * 0.5, 178, r_w - 24.0, "Sans Bold 13", fg[0], fg[1], fg[2], 1.0, 1);
-	v2_draw_text_ellip(cr, artist, rx + r_w * 0.5, 200, r_w - 24.0, "Sans 11", mut[0], mut[1], mut[2], 0.9, 1);
+	const char *player = app->media_player_name[0] ? app->media_player_name : "MPRIS";
+	char pbuf[96];
+	g_strlcpy(pbuf, player, sizeof(pbuf));
+	for (char *p = pbuf; *p; p++) *p = (char)g_ascii_toupper(*p);
+	v2_draw_text_ellip(cr, title, x + 13.0, y + h - 46.0, w - 26.0,
+		"Bricolage Grotesque Bold 8.2", 0.98, 0.98, 0.98, 0.98, 0);
+	v2_draw_text_ellip(cr, pbuf, x + 13.0, y + h - 26.0, w - 26.0,
+		"JetBrainsMono Nerd Font 6.5", 0.66, 0.66, 0.66, 0.94, 0);
+	cairo_restore(cr);
+	cairo_rounded_rect(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, r);
+	cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.08);
+	cairo_set_line_width(cr, 1.0);
+	cairo_stroke(cr);
 }
 
 static void on_hub_media_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
 	(void)area;
 	struct bar_app *app = data;
-	const struct m3_palette *m = &app->m3;
-	const double *bg = m->surface_container;
-	const double *fg = m->on_surface;
-	const double *mut = m->on_surface_variant;
-	const double *pri = m->primary;
+	if (app->media_panel_mode == 1) {
+		di_draw_mixer_panel(cr, app, w, h);
+		return;
+	}
+	if (app->media_panel_mode == 2) {
+		di_draw_queue_panel(cr, app, w, h);
+		return;
+	}
+	double margin = 20.0, top = 52.0, bottom = 18.0;
+	double meter_w = 164.0, gap = 18.0, cover_w = 168.0;
+	double content_h = fmax(140.0, (double)h - top - bottom);
+	double meter_x = (double)w - margin - meter_w;
+	double cover_x = margin;
+	double col_x = cover_x + cover_w + gap;
+	double col_w = fmax(140.0, meter_x - gap - col_x);
 
-	cairo_rounded_rect(cr, 0, 0, (double)w, (double)h, 18.0);
-	cairo_set_source_rgba(cr, bg[0], bg[1], bg[2], 0.92);
+	di_draw_cover_card(cr, app, cover_x, top, cover_w, content_h, 18.0);
+
+	const char *title = app->media_track_str[0] ? app->media_track_str : TR("暂无播放", "Nothing Playing");
+	const char *artist = app->media_artist_str[0] ? app->media_artist_str : TR("未知艺术家", "Unknown artist");
+	v2_draw_text_ellip(cr, title, col_x, top + 15.0, col_w, "Bricolage Grotesque Bold 14.5",
+		0.96, 0.96, 0.96, 0.98, 0);
+	v2_draw_text_ellip(cr, artist, col_x, top + 41.0, col_w, "Bricolage Grotesque 8.5",
+		0.70, 0.70, 0.70, 0.94, 0);
+
+	/* Visualiser and lyrics share the middle slot. */
+	double slot_y = top + 108.0;
+	if (app->show_lyrics) {
+		di_draw_lyrics(cr, app, col_x, col_w, slot_y, 46.0);
+	} else if (app->media_playing) {
+		const int nbars = 32;
+		const double bw = 4.0, sp = 4.0;
+		double total = nbars * bw + (nbars - 1) * sp;
+		double x0 = col_x + (col_w - total) * 0.5;
+		int half = nbars / 2;
+		for (int i = 0; i < nbars; i++) {
+			int band = (i < half) ? (half - 1 - i) : (i - half);
+			int bi = (band * (EQ_BARS - 1)) / (half - 1);
+			double amp = clamp_d(app->eq_bars[bi], 0.0, 1.0);
+			double bh = 3.0 + amp * 38.0;
+			double bx = x0 + i * (bw + sp);
+			cairo_rounded_rect(cr, bx, slot_y - bh * 0.5, bw, bh, bw * 0.5);
+			double alpha = 0.28 + amp * 0.62;
+			cairo_set_source_rgba(cr, 0.96, 0.96, 0.96, alpha);
+			cairo_fill(cr);
+		}
+	}
+
+	/* Seek bar + timestamps */
+	double py = 208.0;
+	bool len_known = app->media_len_sec > 1.0;
+	double prog = len_known ? clamp_d(app->media_pos_sec / app->media_len_sec, 0.0, 1.0) : 0.0;
+	cairo_rounded_rect(cr, col_x, py - 2.0, col_w, 4.0, 2.0);
+	cairo_set_source_rgba(cr, 0.17, 0.17, 0.17, 0.96);
 	cairo_fill(cr);
+	if (len_known) {
+		if (prog > 0.002) {
+			cairo_rounded_rect(cr, col_x, py - 2.0, col_w * prog, 4.0, 2.0);
+			cairo_set_source_rgba(cr, 0.93, 0.93, 0.93, 0.98);
+			cairo_fill(cr);
+		}
+		cairo_arc(cr, col_x + col_w * prog, py, 5.5, 0.0, 2.0 * M_PI);
+		cairo_set_source_rgba(cr, 0.98, 0.98, 0.98, 1.0);
+		cairo_fill(cr);
+	}
+	char pos_b[32], len_b[32];
+	snprintf(pos_b, sizeof(pos_b), "%02d:%02d",
+		(int)app->media_pos_sec / 60, (int)app->media_pos_sec % 60);
+	if (len_known)
+		snprintf(len_b, sizeof(len_b), "%02d:%02d",
+			(int)app->media_len_sec / 60, (int)app->media_len_sec % 60);
+	else
+		snprintf(len_b, sizeof(len_b), "--:--");
+	v2_draw_text(cr, pos_b, col_x, py + 17.0, "JetBrainsMono Nerd Font 7",
+		0.55, 0.55, 0.55, 0.94, 0);
+	v2_draw_text(cr, len_b, col_x + col_w, py + 17.0, "JetBrainsMono Nerd Font 7",
+		0.55, 0.55, 0.55, 0.94, 2);
 
-	/* Left: Large circular cover surrounded by radial cava visualizer rays */
-	double cx = 136.0, cy = (double)h * 0.5;
-	double inner_r = 76.0;
-	int rays = 48;
-	cairo_set_line_width(cr, 3.0);
-	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-	for (int i = 0; i < rays; i++) {
-		double ang = ((double)i / rays) * 2.0 * M_PI - M_PI * 0.5;
-		int bi = (i * EQ_BARS) / rays;
-		double amp = app->media_playing ? app->eq_bars[bi] : 0.14;
-		double len = 6.0 + amp * 26.0;
-		cairo_set_source_rgba(cr, pri[0], pri[1], pri[2], 0.45 + amp * 0.55);
-		cairo_move_to(cr, cx + cos(ang) * inner_r, cy + sin(ang) * inner_r);
-		cairo_line_to(cr, cx + cos(ang) * (inner_r + len), cy + sin(ang) * (inner_r + len));
+	/* Right: 3-column 20-segment interactive vertical meters */
+	di_draw_barmeters(cr, app, meter_x, top, meter_w, content_h);
+}
+
+/* ==========================================================================
+ * Tab 2: Time Tools — Timer / Stopwatch / Focus / Alarm (greyscale redesign)
+ *
+ * Reference: time-tools.png / DynamicIsland.qml timeToolsPage. The outer
+ * island card (rounded dark fill + border) is drawn by the parent, so this
+ * page only paints its content on a transparent canvas.
+ *
+ * Geometry at 780x324 (content margins 40 / 18 / 16):
+ *   header     y 18..38   title x40 (bold 14), status pill after it,
+ *                         clock HH:MM:SS right-aligned at x740 (11, muted)
+ *   divider    y 48       white alpha .12, x40..740
+ *   stage      y 59..254  centred column:
+ *     mode row  cy 83     icon 12px + tracked uppercase label 8px
+ *     readout   y 102..170  MM:SS / HH:MM cell 8 gap 2 (stopwatch cell 6)
+ *     LED rail  y 181..193  44 segments, gap 3, lit h12 / dim h5, r1.5
+ *     controls  y 204..238  keys h34: presets 46w, steppers 34w,
+ *                           primary 116w (white), reset 34w; gaps 6/7
+ *   mode rail  y 264..308   4 equal cards, gap 7, radius 13 (current = white)
+ *
+ * Hit testing shares every rectangle with the draw path: the control row is
+ * built by di_time_keys() and the rail cards by the same formula; the only
+ * other hit areas are the header alert pill and the stage (dismiss alert).
+ *
+ * State: only existing bar_app fields are used (di_time_mode,
+ * di_timer_running/total/rem/alert, di_sw_running/elapsed,
+ * di_focus_running/total/rem, di_alarm_enabled/hour/min/last_fired_min,
+ * di_alert_pulse). Stopwatch laps have no field in bar_app, so the last four
+ * are kept in this block's file-scope statics and cleared on reset.
+ * ========================================================================== */
+
+/* Nerd Font (MDI) glyphs: clock, stopwatch, hourglass, alarm, pause, play,
+ * bell, reset, flag, chevron-up, chevron-down. */
+#define DI_TIME_ICON_TIMER     "\xF3\xB0\xA5\x94"
+#define DI_TIME_ICON_STOPWATCH "\xF3\xB0\x94\x9B"
+#define DI_TIME_ICON_FOCUS     "\xF3\xB0\x94\x9F"
+#define DI_TIME_ICON_ALARM     "\xF3\xB0\x80\xA0"
+#define DI_TIME_ICON_PAUSE     "\xF3\xB0\x8F\xA4"
+#define DI_TIME_ICON_PLAY      "\xF3\xB0\x90\x8A"
+#define DI_TIME_ICON_BELL      "\xF3\xB0\x82\x9B"
+#define DI_TIME_ICON_RESET     "\xF3\xB0\x91\x90"
+#define DI_TIME_ICON_LAP       "\xF3\xB0\x88\xBB"
+#define DI_TIME_ICON_UP        "\xF3\xB0\x81\x9D"
+#define DI_TIME_ICON_DOWN      "\xF3\xB0\x81\x85"
+
+/* Pixel-accurate fonts: di_time_pango() pins Pango's resolution to 72 dpi so
+ * 1pt == 1px and these sizes match the reference's font.pixelSize values. */
+#define DI_TIME_F_TITLE      "Bricolage Grotesque Bold 14"
+#define DI_TIME_F_PILL       "Bricolage Grotesque Bold 8"
+#define DI_TIME_F_CLOCK      "Bricolage Grotesque Demi-Bold 11"
+#define DI_TIME_F_MODE       "Bricolage Grotesque Bold 8"
+#define DI_TIME_F_KEY        "Bricolage Grotesque Bold 9"
+#define DI_TIME_F_PRIMARY    "Bricolage Grotesque Bold 10"
+#define DI_TIME_F_RAIL_LABEL "Bricolage Grotesque Bold 7"
+#define DI_TIME_F_RAIL_VALUE "Bricolage Grotesque Demi-Bold 11"
+#define DI_TIME_F_LAP        "Bricolage Grotesque Demi-Bold 9"
+#define DI_TIME_F_NOTE       "Bricolage Grotesque 9"
+#define DI_TIME_F_ALERT      "Bricolage Grotesque Bold 10"
+
+/* Greyscale palette (r == g == b everywhere; no hue accent on this page). */
+#define DI_TIME_C_ON       0.933 /* white fill for active keys / current rail */
+#define DI_TIME_C_TEXT     0.961
+#define DI_TIME_C_SUB      0.757
+#define DI_TIME_C_MUTED    0.573
+#define DI_TIME_C_DARK     0.035 /* text on white fills */
+#define DI_TIME_C_CHIP_A   0.080 /* dark key chip: white alpha .08 */
+#define DI_TIME_C_BORDER_A 0.110
+#define DI_TIME_C_LINE_A   0.120 /* divider / split lines: white alpha .12 */
+#define DI_TIME_C_LED_A    0.100 /* unlit LED segments */
+
+/* Stopwatch laps (newest first). The app state has no lap list; keeping it
+ * local avoids touching struct bar_app. Cleared by the reset key. */
+static double di_time_laps[4];
+static int di_time_lap_count;
+
+/* ------------------------------ text helpers ----------------------------- */
+
+/* Pango layout at 72 dpi: font sizes are pixels, matching the reference QML. */
+static PangoLayout *di_time_pango(cairo_t *cr, const char *txt, const char *font, double tracking) {
+	PangoLayout *pl = pango_cairo_create_layout(cr);
+	pango_cairo_context_set_resolution(pango_layout_get_context(pl), 72.0);
+	PangoFontDescription *fd = pango_font_description_from_string(font);
+	pango_layout_set_font_description(pl, fd);
+	pango_font_description_free(fd);
+	pango_layout_set_text(pl, txt ? txt : "", -1);
+	if (tracking > 0.001) {
+		PangoAttrList *attrs = pango_attr_list_new();
+		pango_attr_list_insert(attrs,
+			pango_attr_letter_spacing_new((int)lround(tracking * (double)PANGO_SCALE)));
+		pango_layout_set_attributes(pl, attrs);
+		pango_attr_list_unref(attrs);
+	}
+	return pl;
+}
+
+static double di_time_text_w(cairo_t *cr, const char *txt, const char *font, double tracking) {
+	if (!txt || !txt[0]) return 0.0;
+	PangoLayout *pl = di_time_pango(cr, txt, font, tracking);
+	int pw = 0, ph = 0;
+	pango_layout_get_pixel_size(pl, &pw, &ph);
+	(void)ph;
+	g_object_unref(pl);
+	return (double)pw;
+}
+
+/* Measurement without an existing cairo_t (used by the click geometry). */
+static double di_time_text_measure(const char *txt, const char *font, double tracking) {
+	cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 8, 8);
+	cairo_t *cr = cairo_create(surf);
+	double w = di_time_text_w(cr, txt, font, tracking);
+	cairo_destroy(cr);
+	cairo_surface_destroy(surf);
+	return w;
+}
+
+/* align: 0 left, 1 centre, 2 right; y is the vertical centre of the line. */
+static void di_time_text_ellip(cairo_t *cr, const char *txt, double x, double y, double max_w,
+		const char *font, double r, double g, double b, double a, int align, double tracking) {
+	if (!txt || !txt[0]) return;
+	PangoLayout *pl = di_time_pango(cr, txt, font, tracking);
+	if (max_w > 10.0) {
+		pango_layout_set_width(pl, (int)(max_w * (double)PANGO_SCALE));
+		pango_layout_set_ellipsize(pl, PANGO_ELLIPSIZE_END);
+		pango_layout_set_single_paragraph_mode(pl, TRUE);
+	}
+	int pw = 0, ph = 0;
+	pango_layout_get_pixel_size(pl, &pw, &ph);
+	double dx = x;
+	if (align == 1) dx = x - (double)pw * 0.5;
+	else if (align == 2) dx = x - (double)pw;
+	cairo_set_source_rgba(cr, r, g, b, a);
+	cairo_move_to(cr, dx, y - (double)ph * 0.5);
+	pango_cairo_show_layout(cr, pl);
+	g_object_unref(pl);
+}
+
+static void di_time_text(cairo_t *cr, const char *txt, double x, double y, const char *font,
+		double r, double g, double b, double a, int align, double tracking) {
+	di_time_text_ellip(cr, txt, x, y, 0.0, font, r, g, b, a, align, tracking);
+}
+
+/* Nerd Font glyphs overhang their Pango advance, so icons are centred by their
+ * ink box (pango_layout_get_pixel_extents) rather than their logical box. */
+static void di_time_icon_font(double size, char *buf, size_t n) {
+	snprintf(buf, n, "JetBrainsMono Nerd Font %.0f", size);
+}
+
+static double di_time_icon_w(cairo_t *cr, const char *glyph, double size) {
+	if (!glyph || !glyph[0]) return 0.0;
+	char font[64];
+	di_time_icon_font(size, font, sizeof(font));
+	PangoLayout *pl = di_time_pango(cr, glyph, font, 0.0);
+	PangoRectangle ink, logical;
+	pango_layout_get_pixel_extents(pl, &ink, &logical);
+	(void)logical;
+	double w = (double)ink.width;
+	g_object_unref(pl);
+	return w;
+}
+
+static void di_time_icon(cairo_t *cr, const char *glyph, double cx, double cy, double size,
+		double r, double g, double b, double a) {
+	if (!glyph || !glyph[0]) return;
+	char font[64];
+	di_time_icon_font(size, font, sizeof(font));
+	PangoLayout *pl = di_time_pango(cr, glyph, font, 0.0);
+	PangoRectangle ink, logical;
+	pango_layout_get_pixel_extents(pl, &ink, &logical);
+	(void)logical;
+	cairo_set_source_rgba(cr, r, g, b, a);
+	cairo_move_to(cr, cx - ((double)ink.x + (double)ink.width * 0.5),
+		cy - ((double)ink.y + (double)ink.height * 0.5));
+	pango_cairo_show_layout(cr, pl);
+	g_object_unref(pl);
+}
+
+/* Icon + label group, centred as a whole on (cx, cy). */
+static void di_time_icon_text(cairo_t *cr, double cx, double cy,
+		const char *glyph, double icon_size, double ir, double ig, double ib, double ia,
+		const char *label, const char *font, double tracking, double gap,
+		double lr, double lg, double lb, double la) {
+	double iw = di_time_icon_w(cr, glyph, icon_size);
+	double lw = di_time_text_w(cr, label, font, tracking);
+	double total = iw + ((iw > 0.0 && lw > 0.0) ? gap : 0.0) + lw;
+	double x = cx - total * 0.5;
+	if (iw > 0.0) {
+		di_time_icon(cr, glyph, x + iw * 0.5, cy, icon_size, ir, ig, ib, ia);
+		x += iw + gap;
+	}
+	if (lw > 0.0) di_time_text(cr, label, x, cy, font, lr, lg, lb, la, 0, tracking);
+}
+
+/* ------------------------------ state helpers ----------------------------- */
+
+static int di_time_clamp_mode(int mode) {
+	return (mode >= 0 && mode <= 3) ? mode : 0;
+}
+
+static bool di_time_live(const struct bar_app *app, int mode) {
+	if (mode == 0) return app->di_timer_running;
+	if (mode == 1) return app->di_sw_running;
+	if (mode == 2) return app->di_focus_running;
+	return app->di_alarm_enabled;
+}
+
+static double di_time_sw_display(const struct bar_app *app);
+
+/* "Mid-run": paused with work already behind it, so the primary key should
+ * promise Resume rather than Start. */
+static bool di_time_midrun(const struct bar_app *app, int mode) {
+	if (mode == 0) {
+		return !app->di_timer_running && app->di_timer_rem_sec > 0.1 &&
+			app->di_timer_rem_sec < app->di_timer_total_sec - 0.05;
+	}
+	if (mode == 1) return !app->di_sw_running && di_time_sw_display(app) > 0.01;
+	if (mode == 2) {
+		return !app->di_focus_running && app->di_focus_rem_sec > 0.1 &&
+			app->di_focus_rem_sec < app->di_focus_total_sec - 0.05;
+	}
+	return false;
+}
+
+static const char *di_time_status_text(const struct bar_app *app) {
+	if (app->di_timer_alert) return TR("时间到", "TIME'S UP");
+	int mode = di_time_clamp_mode(app->di_time_mode);
+	if (mode == 3) return app->di_alarm_enabled ? TR("已开启", "On") : TR("已关闭", "Off");
+	if (di_time_live(app, mode)) return TR("运行中", "Running");
+	if (di_time_midrun(app, mode)) return TR("已暂停", "Paused");
+	return TR("空闲", "Idle");
+}
+
+static bool di_time_pill_live(const struct bar_app *app) {
+	if (app->di_timer_alert) return true;
+	return di_time_live(app, di_time_clamp_mode(app->di_time_mode));
+}
+
+static const char *di_time_primary_label(const struct bar_app *app) {
+	int mode = di_time_clamp_mode(app->di_time_mode);
+	if (mode == 3) return app->di_alarm_enabled ? TR("关闭", "Disable") : TR("开启", "Enable");
+	if (di_time_live(app, mode)) return TR("暂停", "Pause");
+	if (di_time_midrun(app, mode)) return TR("继续", "Resume");
+	return TR("开始", "Start");
+}
+
+static const char *di_time_primary_glyph(const struct bar_app *app) {
+	int mode = di_time_clamp_mode(app->di_time_mode);
+	if (mode == 3) return app->di_alarm_enabled ? DI_TIME_ICON_BELL : DI_TIME_ICON_PLAY;
+	return di_time_live(app, mode) ? DI_TIME_ICON_PAUSE : DI_TIME_ICON_PLAY;
+}
+
+static const char *di_time_mode_label(int mode) {
+	if (mode == 1) return TR("秒表", "STOPWATCH");
+	if (mode == 2) return TR("专注", "FOCUS");
+	if (mode == 3) return TR("闹钟", "ALARM");
+	return TR("计时器", "TIMER");
+}
+
+static const char *di_time_mode_icon(int mode) {
+	if (mode == 1) return DI_TIME_ICON_STOPWATCH;
+	if (mode == 2) return DI_TIME_ICON_FOCUS;
+	if (mode == 3) return DI_TIME_ICON_ALARM;
+	return DI_TIME_ICON_TIMER;
+}
+
+/* Countdown clock: minutes may run past 99 (timer caps at 24h), hence %02d. */
+static void di_time_format_clock(double seconds, char *buf, size_t n) {
+	int s = (int)ceil(fmax(0.0, seconds));
+	snprintf(buf, n, "%02d:%02d", s / 60, s % 60);
+}
+
+/* Stopwatch: mm:ss.cc, hundredths truncated like the reference. */
+static void di_time_format_sw(double seconds, char *buf, size_t n) {
+	double safe = fmax(0.0, seconds);
+	int total_s = (int)floor(safe);
+	int cs = (int)floor((safe - (double)total_s) * 100.0);
+	if (cs > 99) cs = 99;
+	if (cs < 0) cs = 0;
+	snprintf(buf, n, "%02d:%02d.%02d", total_s / 60, total_s % 60, cs);
+}
+
+/* ------------------------------- geometry -------------------------------- */
+
+typedef struct {
+	double w, h;
+	double pad_x, content_w;
+	double header_cy;
+	double div_y;
+	double stage_top, stage_bot, stage_cy;
+	double label_y;              /* centre of the mode row */
+	double read_y, read_cell, read_gap, read_h;
+	double led_y, led_h;
+	double ctrl_y, ctrl_h;
+	double rail_y, rail_h, rail_gap, rail_w, rail_card_w;
+	double pill_x, pill_y, pill_w, pill_h;
+	double alert_x, alert_y, alert_w, alert_h;
+	int mode;
+} di_time_geo;
+
+/* Smooth stopwatch readout. The shared state machine advances
+ * di_sw_elapsed_sec only once per second (on_status_tick), while the hub tick
+ * repaints this page every frame. Anchor the display to the wall clock while
+ * running so mm:ss.cc really ticks in hundredths; pause freezes the last shown
+ * value and reset clears the anchor. Nothing outside this page reads the
+ * stopwatch elapsed value, and the model still advances underneath. */
+static double di_time_sw_base = 0.0;      /* elapsed at the anchor */
+static gint64 di_time_sw_base_us = 0;     /* monotonic time of the anchor */
+static bool di_time_sw_was_running = false;
+static bool di_time_sw_valid = false;     /* anchor represents a live/paused run */
+static double di_time_sw_last = 0.0;      /* last value shown while running */
+
+static void di_time_sw_forget(void) {
+	di_time_sw_base = 0.0;
+	di_time_sw_base_us = 0;
+	di_time_sw_was_running = false;
+	di_time_sw_valid = false;
+	di_time_sw_last = 0.0;
+}
+
+static double di_time_sw_display(const struct bar_app *app) {
+	gint64 now = g_get_monotonic_time();
+	double el = fmax(0.0, app->di_sw_elapsed_sec);
+	if (app->di_sw_running) {
+		if (!di_time_sw_was_running || !di_time_sw_valid) {
+			/* First start uses the model value; a resume continues from
+			 * where the paused display froze, so pausing never rewinds. */
+			di_time_sw_base = di_time_sw_valid ? di_time_sw_last : el;
+			di_time_sw_base_us = now;
+			di_time_sw_valid = true;
+		}
+		di_time_sw_was_running = true;
+		double dt = (double)(now - di_time_sw_base_us) * 1e-6;
+		if (dt < 0.0) dt = 0.0;
+		di_time_sw_last = di_time_sw_base + dt;
+		return di_time_sw_last;
+	}
+	di_time_sw_was_running = false;
+	if (di_time_sw_valid) return di_time_sw_last; /* paused: frozen */
+	return el;
+}
+
+/* Stage readout + LED fraction + urgent (last 10 s) flag.
+ * LED fills with elapsed progress, matching the reference:
+ *   timer/focus  1 - rem/total
+ *   stopwatch    (elapsed % 60) / 60
+ *   alarm        1 - minutes-until-alarm / 1440
+ */
+static void di_time_readout(const struct bar_app *app, const di_time_geo *g,
+		char *buf, size_t n, double *frac, bool *urgent) {
+	int mode = g->mode;
+	*urgent = false;
+	if (mode == 0) {
+		double rem = fmax(0.0, app->di_timer_rem_sec);
+		double total = app->di_timer_total_sec;
+		di_time_format_clock(rem, buf, n);
+		*frac = (total > 0.1) ? 1.0 - clamp_d(rem / total, 0.0, 1.0) : 0.0;
+		*urgent = app->di_timer_running && rem > 0.0 && rem <= 10.0;
+	} else if (mode == 1) {
+		double el = di_time_sw_display(app);
+		di_time_format_sw(el, buf, n);
+		*frac = clamp_d(fmod(el, 60.0) / 60.0, 0.0, 1.0);
+	} else if (mode == 2) {
+		double rem = fmax(0.0, app->di_focus_rem_sec);
+		double total = app->di_focus_total_sec;
+		di_time_format_clock(rem, buf, n);
+		*frac = (total > 0.1) ? 1.0 - clamp_d(rem / total, 0.0, 1.0) : 0.0;
+		*urgent = app->di_focus_running && rem > 0.0 && rem <= 10.0;
+	} else {
+		snprintf(buf, n, "%02d:%02d", app->di_alarm_hour, app->di_alarm_min);
+		time_t now = time(NULL);
+		struct tm tmv;
+		localtime_r(&now, &tmv);
+		int now_min = tmv.tm_hour * 60 + tmv.tm_min;
+		int target = app->di_alarm_hour * 60 + app->di_alarm_min;
+		int away = (target - now_min + 1440) % 1440;
+		*frac = 1.0 - (double)away / 1440.0;
+	}
+}
+
+static void di_time_rail_value(const struct bar_app *app, int mode, char *buf, size_t n) {
+	if (mode == 0) di_time_format_clock(app->di_timer_rem_sec, buf, n);
+	else if (mode == 1) di_time_format_sw(di_time_sw_display(app), buf, n);
+	else if (mode == 2) di_time_format_clock(app->di_focus_rem_sec, buf, n);
+	else snprintf(buf, n, "%02d:%02d", app->di_alarm_hour, app->di_alarm_min);
+}
+
+/* ------------------------------- geometry -------------------------------- */
+
+static void di_time_geo_init(const struct bar_app *app, double w, double h, di_time_geo *g) {
+	memset(g, 0, sizeof(*g));
+	g->w = w;
+	g->h = h;
+	g->pad_x = (w >= 700.0) ? 40.0 : 24.0;
+	g->content_w = w - 2.0 * g->pad_x;
+	g->header_cy = 18.0 + 10.0;
+	g->div_y = 18.0 + 20.0 + 10.0;
+	g->rail_h = 44.0;
+	g->rail_y = h - 16.0 - g->rail_h;
+	g->rail_gap = 7.0;
+	g->rail_w = g->content_w;
+	g->rail_card_w = (g->rail_w - g->rail_gap * 3.0) / 4.0;
+	g->stage_top = g->div_y + 11.0;
+	g->stage_bot = g->rail_y - 10.0;
+	g->stage_cy = (g->stage_top + g->stage_bot) * 0.5;
+	g->mode = di_time_clamp_mode(app->di_time_mode);
+	g->read_cell = (g->mode == 1) ? 6.0 : 8.0;
+	g->read_gap = 2.0;
+	g->read_h = 7.0 * g->read_cell + 6.0 * g->read_gap;
+	g->led_h = 12.0;
+	g->ctrl_h = 34.0;
+	double content_h = 16.0 + 11.0 + g->read_h + 11.0 + g->led_h + 11.0 + g->ctrl_h;
+	double top = g->stage_cy - content_h * 0.5;
+	if (top < g->stage_top) top = g->stage_top;
+	g->label_y = top + 8.5;
+	g->read_y = top + 16.0 + 11.0;
+	g->led_y = g->read_y + g->read_h + 11.0;
+	g->ctrl_y = g->led_y + g->led_h + 11.0;
+
+	/* Header pill follows the measured title width (reference: x84 for "Time"). */
+	double title_w = di_time_text_measure(TR("时间", "Time"), DI_TIME_F_TITLE, 0.0);
+	g->pill_x = g->pad_x + title_w + 10.0;
+	g->pill_y = g->header_cy - 9.0;
+	g->pill_h = 18.0;
+	g->pill_w = di_time_text_measure(di_time_status_text(app), DI_TIME_F_PILL, 0.9) + 20.0;
+
+	/* Grayscale completion banner, centred over the mode row. */
+	g->alert_w = fmin(400.0, g->content_w);
+	g->alert_x = (w - g->alert_w) * 0.5;
+	g->alert_y = g->stage_top + 5.0;
+	g->alert_h = 34.0;
+}
+
+/* ------------------------------ control keys ------------------------------ */
+
+enum {
+	DI_TK_PRESET = 1,
+	DI_TK_STEP,
+	DI_TK_LAP,
+	DI_TK_PRIMARY,
+	DI_TK_RESET
+};
+
+typedef struct {
+	double x, y, w, h, r;
+	int kind;
+	int arg;              /* preset seconds, or step minutes for H/M keys */
+	const char *glyph;    /* Nerd Font icon, may be NULL */
+	const char *label;    /* text label, may be NULL */
+	bool active;          /* white "on" appearance */
+	bool primary;         /* main action */
+} di_time_key;
+
+static void di_time_key_add(di_time_key *out, int *n, int max, double x, double y,
+		double w, double h, double r, int kind, int arg,
+		const char *glyph, const char *label, bool active, bool primary) {
+	if (*n >= max) return;
+	di_time_key *k = &out[(*n)++];
+	k->x = x; k->y = y; k->w = w; k->h = h; k->r = r;
+	k->kind = kind; k->arg = arg; k->glyph = glyph; k->label = label;
+	k->active = active; k->primary = primary;
+}
+
+/* Builds the control row for the active mode. Both draw and click call this,
+ * so every rectangle that is painted is exactly the rectangle that responds. */
+static int di_time_keys(const struct bar_app *app, const di_time_geo *g,
+		di_time_key *out, int max) {
+	int n = 0;
+	double right = g->w - g->pad_x;
+	double reset_x = right - 34.0;
+	double primary_x = reset_x - 7.0 - 116.0;
+	double extra_x = primary_x - 7.0 - 34.0;
+	double y = g->ctrl_y;
+	double h = g->ctrl_h;
+	if (g->mode == 0) {
+		static const int presets[4] = { 60, 300, 600, 1500 };
+		static const char *plabels[4] = { "1m", "5m", "10m", "25m" };
+		static const int deltas[4] = { 60, -60, 1, -1 };
+		static const char *sglyphs[4] = {
+			DI_TIME_ICON_UP, DI_TIME_ICON_DOWN, DI_TIME_ICON_UP, DI_TIME_ICON_DOWN
+		};
+		static const char *stags[4] = { "H", "H", "M", "M" };
+		for (int i = 0; i < 4; i++) {
+			bool act = fabs(app->di_timer_total_sec - (double)presets[i]) < 0.5;
+			di_time_key_add(out, &n, max, g->pad_x + (double)i * 52.0, y, 46.0, h, 11.0,
+				DI_TK_PRESET, presets[i], NULL, plabels[i], act, false);
+		}
+		for (int i = 0; i < 4; i++) {
+			di_time_key_add(out, &n, max, g->pad_x + 215.0 + (double)i * 40.0, y, 34.0, h, 11.0,
+				DI_TK_STEP, deltas[i], sglyphs[i], stags[i], false, false);
+		}
+	} else if (g->mode == 1) {
+		di_time_key_add(out, &n, max, extra_x, y, 34.0, h, 11.0,
+			DI_TK_LAP, 0, DI_TIME_ICON_LAP, NULL, false, false);
+	} else if (g->mode == 2) {
+		static const int presets[2] = { 1500, 300 };
+		static const char *plabels[2] = { "25m", "5m" };
+		for (int i = 0; i < 2; i++) {
+			bool act = fabs(app->di_focus_total_sec - (double)presets[i]) < 0.5;
+			di_time_key_add(out, &n, max, g->pad_x + (double)i * 52.0, y, 46.0, h, 11.0,
+				DI_TK_PRESET, presets[i], NULL, plabels[i], act, false);
+		}
+	} else {
+		static const int deltas[4] = { 60, -60, 1, -1 };
+		static const char *sglyphs[4] = {
+			DI_TIME_ICON_UP, DI_TIME_ICON_DOWN, DI_TIME_ICON_UP, DI_TIME_ICON_DOWN
+		};
+		static const char *stags[4] = { "H", "H", "M", "M" };
+		for (int i = 0; i < 4; i++) {
+			di_time_key_add(out, &n, max, g->pad_x + (double)i * 52.0, y, 46.0, h, 11.0,
+				DI_TK_STEP, deltas[i], sglyphs[i], stags[i], false, false);
+		}
+	}
+	di_time_key_add(out, &n, max, primary_x, y, 116.0, h, 12.0, DI_TK_PRIMARY, 0,
+		di_time_primary_glyph(app), di_time_primary_label(app), true, true);
+	di_time_key_add(out, &n, max, reset_x, y, 34.0, h, 11.0, DI_TK_RESET, 0,
+		DI_TIME_ICON_RESET, NULL, false, false);
+	return n;
+}
+
+static void di_time_draw_key(cairo_t *cr, const di_time_key *k) {
+	bool on = k->primary || k->active;
+	if (on) {
+		cairo_rounded_rect(cr, k->x, k->y, k->w, k->h, k->r);
+		cairo_set_source_rgba(cr, DI_TIME_C_ON, DI_TIME_C_ON, DI_TIME_C_ON, 1.0);
+		cairo_fill(cr);
+	} else {
+		cairo_rounded_rect(cr, k->x, k->y, k->w, k->h, k->r);
+		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, DI_TIME_C_CHIP_A);
+		cairo_fill(cr);
+	}
+	cairo_rounded_rect(cr, k->x + 0.5, k->y + 0.5, k->w - 1.0, k->h - 1.0, k->r - 0.5);
+	if (on) cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.98);
+	else cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, DI_TIME_C_BORDER_A);
+	cairo_set_line_width(cr, 1.0);
+	cairo_stroke(cr);
+
+	double cx = k->x + k->w * 0.5;
+	double cy = k->y + k->h * 0.5;
+	if (k->primary) {
+		di_time_icon_text(cr, cx, cy, k->glyph, 14.0,
+			DI_TIME_C_DARK, DI_TIME_C_DARK, DI_TIME_C_DARK, 1.0,
+			k->label, DI_TIME_F_PRIMARY, 0.0, 8.0,
+			DI_TIME_C_DARK, DI_TIME_C_DARK, DI_TIME_C_DARK, 1.0);
+	} else if (k->kind == DI_TK_STEP) {
+		di_time_icon_text(cr, cx, cy, k->glyph, 12.0,
+			DI_TIME_C_SUB, DI_TIME_C_SUB, DI_TIME_C_SUB, 0.98,
+			k->label, DI_TIME_F_KEY, 0.0, 4.0,
+			DI_TIME_C_SUB, DI_TIME_C_SUB, DI_TIME_C_SUB, 0.98);
+	} else if (k->kind == DI_TK_PRESET) {
+		double tc = on ? DI_TIME_C_DARK : DI_TIME_C_SUB;
+		di_time_text(cr, k->label, cx, cy, DI_TIME_F_KEY, tc, tc, tc, 1.0, 1, 0.0);
+	} else {
+		di_time_icon(cr, k->glyph, cx, cy, 12.0,
+			DI_TIME_C_SUB, DI_TIME_C_SUB, DI_TIME_C_SUB, 0.98);
+	}
+}
+
+static void di_time_queue_redraw(struct bar_app *app) {
+	if (app->hub_time_area) gtk_widget_queue_draw(app->hub_time_area);
+	if (app->notch_pill_area) gtk_widget_queue_draw(app->notch_pill_area);
+}
+
+/* -------------------------------- drawing --------------------------------- */
+
+static void on_hub_time_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
+	(void)area;
+	struct bar_app *app = data;
+	if (!app || w <= 0 || h <= 0) return;
+
+	di_time_geo g;
+	di_time_geo_init(app, (double)w, (double)h, &g);
+	bool alert = app->di_timer_alert;
+	double pulse = 0.5 + 0.5 * sin(app->di_alert_pulse);
+	time_t now = time(NULL);
+	struct tm tmv;
+	localtime_r(&now, &tmv);
+
+	/* ---------------------------------------------------------------- header */
+	di_time_text(cr, TR("时间", "Time"), g.pad_x, g.header_cy, DI_TIME_F_TITLE,
+		DI_TIME_C_TEXT, DI_TIME_C_TEXT, DI_TIME_C_TEXT, 1.0, 0, 0.0);
+
+	/* Status pill: white outline + faint white fill while live, muted when
+	 * resting; the alert state is a pulsing white pill (no hue). */
+	bool live = di_time_pill_live(app);
+	if (alert) {
+		cairo_rounded_rect(cr, g.pill_x, g.pill_y, g.pill_w, g.pill_h, 9.0);
+		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.70 + 0.30 * pulse);
+		cairo_fill(cr);
+		cairo_rounded_rect(cr, g.pill_x + 0.5, g.pill_y + 0.5, g.pill_w - 1.0, g.pill_h - 1.0, 8.5);
+		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.85 + 0.15 * pulse);
+		cairo_set_line_width(cr, 1.0);
+		cairo_stroke(cr);
+	} else if (live) {
+		cairo_rounded_rect(cr, g.pill_x, g.pill_y, g.pill_w, g.pill_h, 9.0);
+		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14);
+		cairo_fill(cr);
+		cairo_rounded_rect(cr, g.pill_x + 0.5, g.pill_y + 0.5, g.pill_w - 1.0, g.pill_h - 1.0, 8.5);
+		cairo_set_source_rgba(cr, DI_TIME_C_TEXT, DI_TIME_C_TEXT, DI_TIME_C_TEXT, 0.92);
+		cairo_set_line_width(cr, 1.0);
+		cairo_stroke(cr);
+	} else {
+		cairo_rounded_rect(cr, g.pill_x + 0.5, g.pill_y + 0.5, g.pill_w - 1.0, g.pill_h - 1.0, 8.5);
+		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14);
+		cairo_set_line_width(cr, 1.0);
 		cairo_stroke(cr);
 	}
-	v2_draw_cover_circle(cr, app, cx, cy, 68.0);
+	double pill_tc = alert ? DI_TIME_C_DARK : (live ? DI_TIME_C_TEXT : DI_TIME_C_MUTED);
+	di_time_text(cr, di_time_status_text(app), g.pill_x + g.pill_w * 0.5, g.header_cy,
+		DI_TIME_F_PILL, pill_tc, pill_tc, pill_tc, alert ? 1.0 : 0.98, 1, 0.9);
 
-	/* Center: Title, Artist, Wavy Progress Bar (strictly bounded so long names never overflow!) */
-	double tx = 266.0;
-	double t_max_w = fmax(120.0, (double)w - 220.0 - tx);
-	const char *title = app->media_track_str[0] ? app->media_track_str : TR("暂无播放", "Nothing Playing");
-	const char *artist = app->media_artist_str[0] ? app->media_artist_str : "";
-	v2_draw_text_ellip(cr, title, tx, 92, t_max_w, "Sans Bold 18", fg[0], fg[1], fg[2], 1.0, 0);
-	v2_draw_text_ellip(cr, artist, tx, 122, t_max_w, "Sans 13", mut[0], mut[1], mut[2], 0.92, 0);
+	char clock_str[16];
+	snprintf(clock_str, sizeof(clock_str), "%02d:%02d:%02d", tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+	di_time_text(cr, clock_str, (double)w - g.pad_x, g.header_cy, DI_TIME_F_CLOCK,
+		DI_TIME_C_MUTED, DI_TIME_C_MUTED, DI_TIME_C_MUTED, 0.98, 2, 0.8);
 
-	/* Wavy sine progress bar */
-	double px0 = tx, px1 = (double)w - 220.0, py = 186.0;
-	double pw = px1 - px0;
-	if (pw > 60) {
-		double prog = (app->media_len_sec > 1.0)
-			? clamp_d(app->media_pos_sec / app->media_len_sec, 0.0, 1.0)
-			: clamp_d(app->media_pos_sec / 240.0, 0.05, 0.95);
-		cairo_new_path(cr);
-		cairo_set_line_width(cr, 3.0);
-		cairo_set_source_rgba(cr, mut[0], mut[1], mut[2], 0.35);
-		cairo_move_to(cr, px0, py);
-		cairo_line_to(cr, px1, py);
-		cairo_stroke(cr);
+	/* 1px divider (white alpha .12). */
+	cairo_rectangle(cr, g.pad_x, g.div_y, g.content_w, 1.0);
+	cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, DI_TIME_C_LINE_A);
+	cairo_fill(cr);
 
-		cairo_set_source_rgba(cr, pri[0], pri[1], pri[2], 0.98);
-		cairo_new_path(cr);
-		double stop_x = px0 + pw * prog;
-		for (double x = px0; x <= stop_x; x += 2.0) {
-			double wy = py + (app->media_playing ? sin((x - px0) * 0.16 - app->hub_wave_phase) * 4.5 : 0.0);
-			if (x == px0) cairo_move_to(cr, x, wy);
-			else cairo_line_to(cr, x, wy);
-		}
-		cairo_stroke(cr);
-		cairo_new_path(cr);
-		cairo_arc(cr, stop_x, py, 6.0, 0.0, 2.0 * M_PI);
+	/* ----------------------------------------------------------------- stage */
+	char disp[32];
+	double frac = 0.0;
+	bool urgent = false;
+	di_time_readout(app, &g, disp, sizeof(disp), &frac, &urgent);
+
+	/* Mode row: icon + tracked uppercase label. Hidden while the alert banner
+	 * sits on this row so the two never print over each other. */
+	if (!alert) {
+		bool mode_live = di_time_live(app, g.mode);
+		double icon_c = mode_live ? 0.94 : 0.62;
+		di_time_icon_text(cr, (double)w * 0.5 - 1.5, g.label_y,
+			di_time_mode_icon(g.mode), 13.0, icon_c, icon_c, icon_c, 0.98,
+			di_time_mode_label(g.mode), DI_TIME_F_MODE, 1.6, 8.0,
+			DI_TIME_C_MUTED, DI_TIME_C_MUTED, DI_TIME_C_MUTED, 0.98);
+	}
+
+	/* 5x7 pixel readout with a faint dormant grid. The last ten seconds of a
+	 * running countdown breathe in greyscale instead of lighting up a hue. */
+	double read_a = urgent ? (0.62 + 0.38 * fabs(sin(app->di_alert_pulse))) : 0.98;
+	di_draw_px_text(cr, (double)w * 0.5, g.read_y, disp, g.read_cell, g.read_gap, 1, true,
+		DI_TIME_C_TEXT, DI_TIME_C_TEXT, DI_TIME_C_TEXT, read_a, 1);
+
+	/* 44-segment LED progress rail. Lit cells are 12px tall; unlit cells sit
+	 * as 5px stubs centred in the same 12px track. */
+	const int segs = 44;
+	const double seg_gap = 3.0;
+	double seg_w = (g.content_w - seg_gap * (double)(segs - 1)) / (double)segs;
+	int lit = (int)floor(clamp_d(frac, 0.0, 1.0) * (double)segs + 1e-9);
+	if (lit < 0) lit = 0;
+	if (lit > segs) lit = segs;
+	for (int i = 0; i < segs; i++) {
+		double sx = g.pad_x + (double)i * (seg_w + seg_gap);
+		bool on = i < lit;
+		double sh = on ? g.led_h : 5.0;
+		double sy = g.led_y + (g.led_h - sh) * 0.5;
+		cairo_rounded_rect(cr, sx, sy, seg_w, sh, 1.5);
+		if (on) cairo_set_source_rgba(cr, DI_TIME_C_TEXT, DI_TIME_C_TEXT, DI_TIME_C_TEXT, 0.98);
+		else cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, DI_TIME_C_LED_A);
 		cairo_fill(cr);
 	}
 
-	/* Right: Lyrics / Player Source Status card */
-	double lx = (double)w - 190.0;
-	cairo_rounded_rect(cr, lx, 24, 168, (double)h - 48, 16.0);
-	cairo_set_source_rgba(cr, m->surface_container_high[0], m->surface_container_high[1], m->surface_container_high[2], 0.72);
-	cairo_fill(cr);
-	v2_draw_text(cr, TR("播放源", "Source"), lx + 84, 52, "Sans Bold 12", mut[0], mut[1], mut[2], 0.9, 1);
-	v2_draw_ring(cr, lx + 84, 130, 32, 4.0, app->media_playing ? 0.75 : 0.12, pri, mut);
-	v2_draw_text(cr, app->media_playing ? TR("播放中", "Playing") : TR("已暂停", "Paused"),
-		lx + 84, 188, "Sans Bold 12", fg[0], fg[1], fg[2], 0.95, 1);
-	v2_draw_text(cr, app->media_player_name[0] ? app->media_player_name : "MPRIS",
-		lx + 84, 214, "Sans 11", mut[0], mut[1], mut[2], 0.9, 1);
+	/* Control row: same geometry for painting and hit testing. */
+	di_time_key keys[12];
+	int nkeys = di_time_keys(app, &g, keys, 12);
+	if (g.mode == 0) {
+		cairo_rectangle(cr, g.pad_x + 208.0, g.ctrl_y + 8.0, 1.0, 18.0);
+		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, DI_TIME_C_LINE_A);
+		cairo_fill(cr);
+	}
+	for (int i = 0; i < nkeys; i++) di_time_draw_key(cr, &keys[i]);
+
+	/* Stopwatch: last four laps, newest first, or a muted hint when empty. */
+	if (g.mode == 1) {
+		if (di_time_lap_count <= 0) {
+			di_time_text(cr, TR("暂无圈", "No laps yet"), g.pad_x,
+				g.ctrl_y + g.ctrl_h * 0.5, DI_TIME_F_NOTE,
+				DI_TIME_C_MUTED, DI_TIME_C_MUTED, DI_TIME_C_MUTED, 0.98, 0, 0.0);
+		} else {
+			for (int i = 0; i < di_time_lap_count && i < 4; i++) {
+				double lx = g.pad_x + (double)i * 70.0;
+				double ly = g.ctrl_y + 4.0;
+				cairo_rounded_rect(cr, lx, ly, 64.0, 26.0, 8.0);
+				cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.06);
+				cairo_fill(cr);
+				cairo_rounded_rect(cr, lx + 0.5, ly + 0.5, 63.0, 25.0, 7.5);
+				cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.08);
+				cairo_set_line_width(cr, 1.0);
+				cairo_stroke(cr);
+				char lbuf[32];
+				di_time_format_sw(di_time_laps[i], lbuf, sizeof(lbuf));
+				double la = (i == 0) ? 0.98 : 0.55;
+				di_time_text(cr, lbuf, lx + 32.0, ly + 13.0, DI_TIME_F_LAP,
+					DI_TIME_C_SUB, DI_TIME_C_SUB, DI_TIME_C_SUB, la, 1, 0.0);
+			}
+		}
+	}
+
+	/* Alert banner: grayscale pulse over the mode row; the readout stays
+	 * visible underneath so the user can see which tool fired. */
+	if (alert) {
+		cairo_rounded_rect(cr, g.alert_x, g.alert_y, g.alert_w, g.alert_h, 12.0);
+		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.12 + 0.10 * pulse);
+		cairo_fill(cr);
+		cairo_rounded_rect(cr, g.alert_x + 0.5, g.alert_y + 0.5, g.alert_w - 1.0, g.alert_h - 1.0, 11.5);
+		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.40 + 0.50 * pulse);
+		cairo_set_line_width(cr, 1.2);
+		cairo_stroke(cr);
+		double ta = 0.78 + 0.22 * pulse;
+		di_time_icon_text(cr, (double)w * 0.5, g.alert_y + g.alert_h * 0.5,
+			DI_TIME_ICON_BELL, 14.0,
+			DI_TIME_C_TEXT, DI_TIME_C_TEXT, DI_TIME_C_TEXT, ta,
+			TR("时间到 · 点击关闭", "TIME'S UP · TAP TO DISMISS"), DI_TIME_F_ALERT, 1.2, 8.0,
+			DI_TIME_C_TEXT, DI_TIME_C_TEXT, DI_TIME_C_TEXT, ta);
+	}
+
+	/* ------------------------------------------------------------- mode rail */
+	for (int i = 0; i < 4; i++) {
+		double cx0 = g.pad_x + (double)i * (g.rail_card_w + g.rail_gap);
+		bool cur = (i == g.mode);
+		bool rlive = di_time_live(app, i);
+		cairo_rounded_rect(cr, cx0, g.rail_y, g.rail_card_w, g.rail_h, 13.0);
+		if (cur) cairo_set_source_rgba(cr, DI_TIME_C_ON, DI_TIME_C_ON, DI_TIME_C_ON, 1.0);
+		else cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.06);
+		cairo_fill(cr);
+		cairo_rounded_rect(cr, cx0 + 0.5, g.rail_y + 0.5, g.rail_card_w - 1.0, g.rail_h - 1.0, 12.5);
+		if (cur) cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.98);
+		else cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.10);
+		cairo_set_line_width(cr, 1.0);
+		cairo_stroke(cr);
+
+		double ic = cur ? DI_TIME_C_DARK : DI_TIME_C_SUB;
+		di_time_icon(cr, di_time_mode_icon(i), cx0 + 16.5, g.rail_y + 21.5, 14.0,
+			ic, ic, ic, 0.98);
+		double lr = cur ? DI_TIME_C_DARK : DI_TIME_C_MUTED;
+		di_time_text(cr, di_time_mode_label(i), cx0 + 31.0, g.rail_y + 14.0,
+			DI_TIME_F_RAIL_LABEL, lr, lr, lr, 0.98, 0, 1.0);
+		char vbuf[32];
+		di_time_rail_value(app, i, vbuf, sizeof(vbuf));
+		double vr = cur ? DI_TIME_C_DARK : DI_TIME_C_SUB;
+		di_time_text_ellip(cr, vbuf, cx0 + 31.0, g.rail_y + 26.0,
+			g.rail_card_w - 31.0 - 28.0, DI_TIME_F_RAIL_VALUE,
+			vr, vr, vr, 0.98, 0, 0.0);
+
+		if (rlive) {
+			double da = 0.45 + 0.55 * fabs(sin(app->di_alert_pulse));
+			double dr = cur ? DI_TIME_C_DARK : 0.94;
+			cairo_arc(cr, cx0 + g.rail_card_w - 14.5, g.rail_y + 22.0, 3.5, 0.0, 2.0 * M_PI);
+			cairo_set_source_rgba(cr, dr, dr, dr, da);
+			cairo_fill(cr);
+		}
+	}
 }
 
+/* ------------------------------ click handling ----------------------------- */
+
+static void on_hub_time_clicked(GtkGestureClick *gesture, int n_press, double x, double y, gpointer data) {
+	(void)gesture;
+	(void)n_press;
+	struct bar_app *app = data;
+	if (!app || !app->hub_time_area) return;
+	double w = (double)gtk_widget_get_width(app->hub_time_area);
+	double h = (double)gtk_widget_get_height(app->hub_time_area);
+	if (w < 40.0 || h < 40.0) return;
+
+	di_time_geo g;
+	di_time_geo_init(app, w, h, &g);
+
+	/* Alert dismissal: the header alert pill or anywhere on the stage. */
+	if (app->di_timer_alert) {
+		bool pill_hit = (x >= g.pill_x && x <= g.pill_x + g.pill_w &&
+			y >= g.pill_y && y <= g.pill_y + g.pill_h);
+		bool stage_hit = (y >= g.div_y && y < g.rail_y);
+		if (pill_hit || stage_hit) {
+			app->di_timer_alert = false;
+			di_time_queue_redraw(app);
+			return;
+		}
+	}
+
+	/* Mode rail: exact card rectangles (gaps are inert, like the reference). */
+	if (y >= g.rail_y && y <= g.rail_y + g.rail_h) {
+		for (int i = 0; i < 4; i++) {
+			double cx0 = g.pad_x + (double)i * (g.rail_card_w + g.rail_gap);
+			if (x >= cx0 && x <= cx0 + g.rail_card_w) {
+				if (app->di_time_mode != i) {
+					app->di_time_mode = i;
+					di_time_queue_redraw(app);
+				}
+				return;
+			}
+		}
+	}
+
+	/* Control keys: identical rectangles to di_time_draw_key(). */
+	di_time_key keys[12];
+	int nkeys = di_time_keys(app, &g, keys, 12);
+	for (int i = 0; i < nkeys; i++) {
+		const di_time_key *k = &keys[i];
+		if (x < k->x || x > k->x + k->w || y < k->y || y > k->y + k->h) continue;
+		int mode = g.mode;
+		switch (k->kind) {
+		case DI_TK_PRESET:
+			if (mode == 0) {
+				app->di_timer_total_sec = (double)k->arg;
+				app->di_timer_rem_sec = (double)k->arg;
+				app->di_timer_running = false;
+				app->di_timer_alert = false;
+			} else if (mode == 2) {
+				app->di_focus_total_sec = (double)k->arg;
+				app->di_focus_rem_sec = (double)k->arg;
+				app->di_focus_running = false;
+				app->di_timer_alert = false;
+			}
+			break;
+		case DI_TK_STEP:
+			if (mode == 0) {
+				int cur = (int)lround(app->di_timer_total_sec / 60.0);
+				int nxt = cur + k->arg;
+				if (nxt < 1) nxt = 1;
+				if (nxt > 1440) nxt = 1440;
+				app->di_timer_total_sec = (double)nxt * 60.0;
+				app->di_timer_rem_sec = app->di_timer_total_sec;
+				app->di_timer_running = false;
+				app->di_timer_alert = false;
+			} else {
+				int total = (app->di_alarm_hour * 60 + app->di_alarm_min + k->arg + 1440) % 1440;
+				app->di_alarm_hour = total / 60;
+				app->di_alarm_min = total % 60;
+				app->di_alarm_last_fired_min = -1;
+			}
+			break;
+		case DI_TK_LAP: {
+			double lap_now = di_time_sw_display(app);
+			if (lap_now > 0.01) {
+				for (int j = 3; j > 0; j--) di_time_laps[j] = di_time_laps[j - 1];
+				di_time_laps[0] = lap_now;
+				if (di_time_lap_count < 4) di_time_lap_count++;
+			}
+			break;
+		}
+		case DI_TK_PRIMARY:
+			if (mode == 0) {
+				if (app->di_timer_rem_sec <= 0.1) app->di_timer_rem_sec = app->di_timer_total_sec;
+				app->di_timer_running = !app->di_timer_running;
+				app->di_timer_alert = false;
+			} else if (mode == 1) {
+				app->di_sw_running = !app->di_sw_running;
+				/* Anchor a fresh/resumed run at the click instant; pausing
+				 * leaves the last displayed value frozen. */
+				if (app->di_sw_running) (void)di_time_sw_display(app);
+			} else if (mode == 2) {
+				if (app->di_focus_rem_sec <= 0.1) app->di_focus_rem_sec = app->di_focus_total_sec;
+				app->di_focus_running = !app->di_focus_running;
+				app->di_timer_alert = false;
+			} else {
+				app->di_alarm_enabled = !app->di_alarm_enabled;
+				app->di_alarm_last_fired_min = -1;
+				app->di_timer_alert = false;
+			}
+			break;
+		case DI_TK_RESET:
+			if (mode == 0) {
+				app->di_timer_running = false;
+				app->di_timer_rem_sec = app->di_timer_total_sec;
+				app->di_timer_alert = false;
+			} else if (mode == 1) {
+				app->di_sw_running = false;
+				app->di_sw_elapsed_sec = 0.0;
+				di_time_sw_forget();
+				di_time_lap_count = 0;
+				for (int j = 0; j < 4; j++) di_time_laps[j] = 0.0;
+			} else if (mode == 2) {
+				app->di_focus_running = false;
+				app->di_focus_rem_sec = app->di_focus_total_sec;
+				app->di_timer_alert = false;
+			} else {
+				app->di_alarm_enabled = false;
+				app->di_alarm_last_fired_min = -1;
+				app->di_timer_alert = false;
+			}
+			break;
+		default:
+			break;
+		}
+		di_time_queue_redraw(app);
+		return;
+	}
+}
+
+/* Helper: OLED horizontal segmented LED bar */
+static void di_draw_seg_hbar(cairo_t *cr, double x, double y, double w, double h,
+		int segs, double frac, double r, double g, double b) {
+	if (segs < 2 || w < 10.0) return;
+	double gap = 3.0;
+	double sw = (w - (segs - 1) * gap) / (double)segs;
+	if (sw < 2.0) { gap = 1.5; sw = (w - (segs - 1) * gap) / (double)segs; }
+	int lit = (int)lround(clamp_d(frac, 0.0, 1.0) * segs);
+	if (frac > 0.01 && lit < 1) lit = 1;
+	double rad = fmin(2.2, h * 0.42);
+	for (int i = 0; i < segs; i++) {
+		double sx = x + i * (sw + gap);
+		cairo_rounded_rect(cr, sx, y, sw, h, rad);
+		if (i < lit) {
+			cairo_set_source_rgba(cr, r, g, b, 0.95);
+		} else {
+			cairo_set_source_rgba(cr, 0.165, 0.165, 0.185, 0.95);
+		}
+		cairo_fill(cr);
+	}
+}
+
+/* Tab 3: Overhauled OLED Dot-Matrix Performance Monitor */
 static void on_hub_perf_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
 	(void)area;
 	struct bar_app *app = data;
-	const struct m3_palette *m = &app->m3;
-	const double *bg = m->surface_container;
-	const double *fg = m->on_surface;
-	const double *mut = m->on_surface_variant;
-	const double *pri = m->primary;
-
 	double gap = 10.0;
 	double hw = ((double)w - gap) * 0.5;
-	double top_h = 118.0;
+	double top_h = 122.0;
 
-	/* CPU Card */
-	cairo_rounded_rect(cr, 0, 0, hw, top_h, 16.0);
-	cairo_set_source_rgba(cr, bg[0], bg[1], bg[2], 0.92);
+	/* --- CPU Card --- */
+	cairo_rounded_rect(cr, 0.0, 0.0, hw, top_h, 20.0);
+	cairo_set_source_rgba(cr, 0.068, 0.068, 0.078, 0.96);
 	cairo_fill(cr);
-	v2_draw_ring(cr, 34, 38, 18, 3.5, app->cpu_pct / 100.0, pri, mut);
-	v2_draw_text(cr, "CPU", 64, 30, "Sans Bold 14", fg[0], fg[1], fg[2], 1.0, 0);
-	cairo_save(cr);
-	cairo_rectangle(cr, 62, 38, hw - 146, 26);
-	cairo_clip(cr);
-	v2_draw_text(cr, app->cpu_model, 64, 50, "Sans 10", mut[0], mut[1], mut[2], 0.85, 0);
-	cairo_restore(cr);
-	char cbuf[32];
+	cairo_rounded_rect(cr, 0.5, 0.5, hw - 1.0, top_h - 1.0, 20.0);
+	cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.075);
+	cairo_set_line_width(cr, 1.0);
+	cairo_stroke(cr);
+
+	v2_draw_text(cr, "CPU", 20.0, 26.0, "JetBrainsMono Nerd Font Bold 13", 0.96, 0.96, 0.98, 0.98, 0);
+	char cbuf[48];
 	snprintf(cbuf, sizeof(cbuf), app->has_temp ? "%.0f°C" : "--°C", app->temp_c);
-	v2_draw_text(cr, cbuf, 22, 82, "JetBrainsMono Nerd Font Bold 11.5", fg[0], fg[1], fg[2], 0.95, 0);
-	cairo_rounded_rect(cr, 22, 96, hw - 110, 6, 3);
-	cairo_set_source_rgba(cr, mut[0], mut[1], mut[2], 0.25);
+	cairo_rounded_rect(cr, 62.0, 15.0, 48.0, 22.0, 8.0);
+	cairo_set_source_rgba(cr, 0.14, 0.14, 0.16, 0.95);
 	cairo_fill(cr);
-	cairo_rounded_rect(cr, 22, 96, (hw - 110) * clamp_d(app->cpu_pct / 100.0, 0.02, 1.0), 6, 3);
-	cairo_set_source_rgba(cr, pri[0], pri[1], pri[2], 0.95);
-	cairo_fill(cr);
-	cairo_rounded_rect(cr, hw - 76, 32, 58, 54, 14);
-	cairo_set_source_rgba(cr, m->surface_container_high[0], m->surface_container_high[1], m->surface_container_high[2], 0.95);
-	cairo_fill(cr);
-	snprintf(cbuf, sizeof(cbuf), "%.0f%%", app->cpu_pct);
-	v2_draw_text(cr, cbuf, hw - 47, 59, "JetBrainsMono Nerd Font Bold 16", fg[0], fg[1], fg[2], 1.0, 1);
+	v2_draw_text(cr, cbuf, 86.0, 26.0, "JetBrainsMono Nerd Font Bold 10.5",
+		app->temp_c >= 75.0 ? 0.96 : 0.36,
+		app->temp_c >= 75.0 ? 0.44 : 0.90,
+		app->temp_c >= 75.0 ? 0.36 : 0.62, 0.98, 1);
 
-	/* GPU Card */
+	v2_draw_text_ellip(cr, app->cpu_model[0] ? app->cpu_model : "Processor",
+		20.0, 52.0, hw - 134.0, "Bricolage Grotesque 10.5", 0.54, 0.54, 0.60, 0.92, 0);
+
+	snprintf(cbuf, sizeof(cbuf), "%02.0f%%", clamp_d(app->cpu_pct, 0.0, 99.0));
+	di_draw_px_text(cr, hw - 18.0, 22.0, cbuf, 4.2, 1.4, 1, true, 0.96, 0.96, 0.98, 0.98, 2);
+
+	di_draw_seg_hbar(cr, 20.0, top_h - 28.0, hw - 40.0, 10.0, 24,
+		app->cpu_pct / 100.0,
+		app->cpu_pct > 80.0 ? 0.96 : 0.94,
+		app->cpu_pct > 80.0 ? 0.62 : 0.94,
+		app->cpu_pct > 80.0 ? 0.24 : 0.97);
+
+	/* --- GPU Card --- */
 	double gx = hw + gap;
-	cairo_rounded_rect(cr, gx, 0, hw, top_h, 16.0);
-	cairo_set_source_rgba(cr, bg[0], bg[1], bg[2], 0.92);
+	cairo_rounded_rect(cr, gx, 0.0, hw, top_h, 20.0);
+	cairo_set_source_rgba(cr, 0.068, 0.068, 0.078, 0.96);
 	cairo_fill(cr);
-	v2_draw_ring(cr, gx + 34, 38, 18, 3.5, app->gpu_pct / 100.0, pri, mut);
-	v2_draw_text(cr, "GPU", gx + 64, 30, "Sans Bold 14", fg[0], fg[1], fg[2], 1.0, 0);
-	v2_draw_text(cr, app->gpu_name, gx + 64, 50, "Sans 10", mut[0], mut[1], mut[2], 0.85, 0);
-	cairo_rounded_rect(cr, gx + 22, 96, hw - 110, 6, 3);
-	cairo_set_source_rgba(cr, mut[0], mut[1], mut[2], 0.25);
-	cairo_fill(cr);
-	cairo_rounded_rect(cr, gx + 22, 96, (hw - 110) * clamp_d(app->gpu_pct / 100.0, 0.02, 1.0), 6, 3);
-	cairo_set_source_rgba(cr, pri[0], pri[1], pri[2], 0.95);
-	cairo_fill(cr);
-	cairo_rounded_rect(cr, gx + hw - 76, 32, 58, 54, 14);
-	cairo_set_source_rgba(cr, m->surface_container_high[0], m->surface_container_high[1], m->surface_container_high[2], 0.95);
-	cairo_fill(cr);
-	snprintf(cbuf, sizeof(cbuf), "%.0f%%", app->gpu_pct);
-	v2_draw_text(cr, cbuf, gx + hw - 47, 59, "JetBrainsMono Nerd Font Bold 16", fg[0], fg[1], fg[2], 1.0, 1);
+	cairo_rounded_rect(cr, gx + 0.5, 0.5, hw - 1.0, top_h - 1.0, 20.0);
+	cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.075);
+	cairo_set_line_width(cr, 1.0);
+	cairo_stroke(cr);
 
-	/* Bottom Row: Storage | Network Sparkline | Memory */
+	v2_draw_text(cr, "GPU", gx + 20.0, 26.0, "JetBrainsMono Nerd Font Bold 13", 0.96, 0.96, 0.98, 0.98, 0);
+	v2_draw_text_ellip(cr, app->gpu_name[0] ? app->gpu_name : "Graphics",
+		gx + 20.0, 52.0, hw - 134.0, "Bricolage Grotesque 10.5", 0.54, 0.54, 0.60, 0.92, 0);
+
+	snprintf(cbuf, sizeof(cbuf), "%02.0f%%", clamp_d(app->gpu_pct, 0.0, 99.0));
+	di_draw_px_text(cr, gx + hw - 18.0, 22.0, cbuf, 4.2, 1.4, 1, true, 0.96, 0.96, 0.98, 0.98, 2);
+
+	di_draw_seg_hbar(cr, gx + 20.0, top_h - 28.0, hw - 40.0, 10.0, 24,
+		app->gpu_pct / 100.0, 0.94, 0.94, 0.97);
+
+	/* --- Bottom Row: Storage | Network Sparkline | Memory --- */
 	double by = top_h + gap;
-	double bh = (double)h - by;
-	double sw = ((double)w - 2 * gap) * 0.30;
-	double nw = ((double)w - 2 * gap) * 0.44;
-	double mw = (double)w - 2 * gap - sw - nw;
+	double bh = fmax(120.0, (double)h - by);
+	double sw = ((double)w - 2.0 * gap) * 0.29;
+	double nw = ((double)w - 2.0 * gap) * 0.42;
+	double mw = (double)w - 2.0 * gap - sw - nw;
 
-	/* Storage */
-	cairo_rounded_rect(cr, 0, by, sw, bh, 16.0);
-	cairo_set_source_rgba(cr, bg[0], bg[1], bg[2], 0.92);
+	/* Storage Card */
+	cairo_rounded_rect(cr, 0.0, by, sw, bh, 20.0);
+	cairo_set_source_rgba(cr, 0.068, 0.068, 0.078, 0.96);
 	cairo_fill(cr);
-	v2_draw_ring(cr, 62, by + bh * 0.5, 42, 6.0, app->disk_pct / 100.0, pri, mut);
-	snprintf(cbuf, sizeof(cbuf), "%.0f%%", app->disk_pct);
-	v2_draw_text(cr, cbuf, 62, by + bh * 0.46, "JetBrainsMono Nerd Font Bold 15", fg[0], fg[1], fg[2], 1.0, 1);
-	v2_draw_text(cr, "Used", 62, by + bh * 0.62, "Sans 9.5", mut[0], mut[1], mut[2], 0.9, 1);
-	v2_draw_text(cr, TR("存储", "Storage"), 118, by + bh * 0.42, "Sans Bold 13", fg[0], fg[1], fg[2], 1.0, 0);
-	snprintf(cbuf, sizeof(cbuf), "%.1f / %.1fG", app->disk_used_gb, app->disk_total_gb);
-	v2_draw_text(cr, cbuf, 118, by + bh * 0.60, "JetBrainsMono Nerd Font 10.5", mut[0], mut[1], mut[2], 0.9, 0);
+	cairo_rounded_rect(cr, 0.5, by + 0.5, sw - 1.0, bh - 1.0, 20.0);
+	cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.075);
+	cairo_set_line_width(cr, 1.0);
+	cairo_stroke(cr);
 
-	/* Network Sparkline */
+	v2_draw_text(cr, TR("存储", "STORAGE"), 18.0, by + 24.0, "JetBrainsMono Nerd Font Bold 11.5", 0.58, 0.58, 0.64, 0.95, 0);
+	snprintf(cbuf, sizeof(cbuf), "%02.0f%%", clamp_d(app->disk_pct, 0.0, 99.0));
+	di_draw_px_text(cr, sw * 0.5, by + bh * 0.34, cbuf, 4.8, 1.5, 1, true, 0.96, 0.96, 0.98, 0.98, 1);
+	di_draw_seg_hbar(cr, 18.0, by + bh - 54.0, sw - 36.0, 8.0, 16, app->disk_pct / 100.0, 0.94, 0.94, 0.97);
+	snprintf(cbuf, sizeof(cbuf), "%.1f / %.1f GB", app->disk_used_gb, app->disk_total_gb);
+	v2_draw_text_ellip(cr, cbuf, sw * 0.5, by + bh - 24.0, sw - 24.0,
+		"JetBrainsMono Nerd Font 10.5", 0.58, 0.58, 0.64, 0.95, 1);
+
+	/* Network Sparkline Card */
 	double nx = sw + gap;
-	cairo_rounded_rect(cr, nx, by, nw, bh, 16.0);
-	cairo_set_source_rgba(cr, bg[0], bg[1], bg[2], 0.92);
+	cairo_rounded_rect(cr, nx, by, nw, bh, 20.0);
+	cairo_set_source_rgba(cr, 0.068, 0.068, 0.078, 0.96);
 	cairo_fill(cr);
-	v2_draw_text(cr, TR("网络流量", "Network"), nx + 18, by + 22, "Sans Bold 13", fg[0], fg[1], fg[2], 1.0, 0);
+	cairo_rounded_rect(cr, nx + 0.5, by + 0.5, nw - 1.0, bh - 1.0, 20.0);
+	cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.075);
+	cairo_set_line_width(cr, 1.0);
+	cairo_stroke(cr);
+
+	v2_draw_text(cr, TR("网络流量", "NETWORK"), nx + 18.0, by + 24.0, "JetBrainsMono Nerd Font Bold 11.5", 0.58, 0.58, 0.64, 0.95, 0);
+	bool net_active = (app->net_rx_kbs + app->net_tx_kbs) > 0.5;
+	cairo_arc(cr, nx + nw - 20.0, by + 24.0, 3.5, 0.0, 2.0 * M_PI);
+	cairo_set_source_rgba(cr, net_active ? 0.30 : 0.35, net_active ? 0.92 : 0.35, net_active ? 0.62 : 0.40, 0.95);
+	cairo_fill(cr);
+
 	double mx = 64.0;
 	for (int i = 0; i < 32; i++) if (app->net_rx_hist[i] > mx) mx = app->net_rx_hist[i];
-	double sx0 = nx + 16, sxw = nw - 32, sy0 = by + 40, syh = bh * 0.36;
+	double sx0 = nx + 18.0, sxw = nw - 36.0, sy0 = by + 44.0, syh = bh - 104.0;
+	if (syh < 32.0) syh = 32.0;
+
+	/* Subtle baseline grid */
+	cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.06);
+	cairo_set_line_width(cr, 1.0);
+	for (int g = 0; g <= 2; g++) {
+		double gy = sy0 + syh * (g * 0.5);
+		cairo_move_to(cr, sx0, gy);
+		cairo_line_to(cr, sx0 + sxw, gy);
+		cairo_stroke(cr);
+	}
+
+	/* Filled gradient area under sparkline */
 	cairo_new_path(cr);
 	for (int i = 0; i < 32; i++) {
 		double px = sx0 + (sxw * i) / 31.0;
@@ -12621,78 +17641,135 @@ static void on_hub_perf_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gp
 		if (i == 0) cairo_move_to(cr, px, py);
 		else cairo_line_to(cr, px, py);
 	}
-	cairo_set_source_rgba(cr, pri[0], pri[1], pri[2], 0.95);
-	cairo_set_line_width(cr, 2.0);
+	cairo_line_to(cr, sx0 + sxw, sy0 + syh);
+	cairo_line_to(cr, sx0, sy0 + syh);
+	cairo_close_path(cr);
+	cairo_pattern_t *ng = cairo_pattern_create_linear(0.0, sy0, 0.0, sy0 + syh);
+	cairo_pattern_add_color_stop_rgba(ng, 0.0, 0.96, 0.96, 0.98, 0.24);
+	cairo_pattern_add_color_stop_rgba(ng, 1.0, 0.96, 0.96, 0.98, 0.0);
+	cairo_set_source(cr, ng);
+	cairo_fill(cr);
+	cairo_pattern_destroy(ng);
+
+	/* Crisp OLED white sparkline stroke */
+	cairo_new_path(cr);
+	for (int i = 0; i < 32; i++) {
+		double px = sx0 + (sxw * i) / 31.0;
+		double py = sy0 + syh * (1.0 - clamp_d(app->net_rx_hist[i] / mx, 0.0, 1.0));
+		if (i == 0) cairo_move_to(cr, px, py);
+		else cairo_line_to(cr, px, py);
+	}
+	cairo_set_source_rgba(cr, 0.96, 0.96, 0.98, 0.96);
+	cairo_set_line_width(cr, 1.8);
 	cairo_stroke(cr);
+
 	char nbuf[64];
 	snprintf(nbuf, sizeof(nbuf), "↓ %.1f KB/s", app->net_rx_kbs);
-	v2_draw_text(cr, nbuf, nx + 18, by + bh - 46, "JetBrainsMono Nerd Font 11", fg[0], fg[1], fg[2], 0.95, 0);
+	v2_draw_text(cr, nbuf, nx + 18.0, by + bh - 42.0, "JetBrainsMono Nerd Font Bold 10.5", 0.92, 0.92, 0.96, 0.96, 0);
 	snprintf(nbuf, sizeof(nbuf), "↑ %.1f KB/s", app->net_tx_kbs);
-	v2_draw_text(cr, nbuf, nx + 18, by + bh - 26, "JetBrainsMono Nerd Font 11", mut[0], mut[1], mut[2], 0.95, 0);
+	v2_draw_text(cr, nbuf, nx + 18.0, by + bh - 22.0, "JetBrainsMono Nerd Font 10.5", 0.56, 0.56, 0.62, 0.95, 0);
 	snprintf(nbuf, sizeof(nbuf), "↓%.1fG ↑%.1fG", app->net_total_rx_gb, app->net_total_tx_gb);
-	v2_draw_text(cr, nbuf, nx + nw - 16, by + bh - 26, "JetBrainsMono Nerd Font 10", mut[0], mut[1], mut[2], 0.85, 2);
+	v2_draw_text(cr, nbuf, nx + nw - 18.0, by + bh - 22.0, "JetBrainsMono Nerd Font 10", 0.50, 0.50, 0.56, 0.92, 2);
 
-	/* Memory */
+	/* Memory Card */
 	double memx = nx + nw + gap;
-	cairo_rounded_rect(cr, memx, by, mw, bh, 16.0);
-	cairo_set_source_rgba(cr, bg[0], bg[1], bg[2], 0.92);
+	cairo_rounded_rect(cr, memx, by, mw, bh, 20.0);
+	cairo_set_source_rgba(cr, 0.068, 0.068, 0.078, 0.96);
 	cairo_fill(cr);
-	v2_draw_text(cr, TR("内存", "Memory"), memx + mw * 0.5, by + 22, "Sans Bold 13", fg[0], fg[1], fg[2], 1.0, 1);
-	v2_draw_ring(cr, memx + mw * 0.5, by + bh * 0.54, 42, 6.0, app->ram_pct / 100.0, pri, mut);
-	snprintf(cbuf, sizeof(cbuf), "%.0f%%", app->ram_pct);
-	v2_draw_text(cr, cbuf, memx + mw * 0.5, by + bh * 0.50, "JetBrainsMono Nerd Font Bold 15", fg[0], fg[1], fg[2], 1.0, 1);
-	snprintf(cbuf, sizeof(cbuf), "%.1f / %.1fG", app->ram_gb, app->ram_total_gb);
-	v2_draw_text(cr, cbuf, memx + mw * 0.5, by + bh - 20, "JetBrainsMono Nerd Font 10.5", mut[0], mut[1], mut[2], 0.92, 1);
+	cairo_rounded_rect(cr, memx + 0.5, by + 0.5, mw - 1.0, bh - 1.0, 20.0);
+	cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.075);
+	cairo_set_line_width(cr, 1.0);
+	cairo_stroke(cr);
+
+	v2_draw_text(cr, TR("内存", "MEMORY"), memx + 18.0, by + 24.0, "JetBrainsMono Nerd Font Bold 11.5", 0.58, 0.58, 0.64, 0.95, 0);
+	snprintf(cbuf, sizeof(cbuf), "%02.0f%%", clamp_d(app->ram_pct, 0.0, 99.0));
+	di_draw_px_text(cr, memx + mw * 0.5, by + bh * 0.34, cbuf, 4.8, 1.5, 1, true, 0.96, 0.96, 0.98, 0.98, 1);
+	di_draw_seg_hbar(cr, memx + 18.0, by + bh - 54.0, mw - 36.0, 8.0, 16, app->ram_pct / 100.0, 0.94, 0.94, 0.97);
+	snprintf(cbuf, sizeof(cbuf), "%.1f / %.1f GB", app->ram_gb, app->ram_total_gb);
+	v2_draw_text_ellip(cr, cbuf, memx + mw * 0.5, by + bh - 24.0, mw - 24.0,
+		"JetBrainsMono Nerd Font 10.5", 0.58, 0.58, 0.64, 0.95, 1);
 }
 
+/* Tab 4: Overhauled OLED Dot-Matrix Weather */
 static void on_hub_weather_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
 	(void)area;
 	struct bar_app *app = data;
-	const struct m3_palette *m = &app->m3;
-	const double *bg = m->surface_container;
-	const double *fg = m->on_surface;
-	const double *mut = m->on_surface_variant;
-	const double *pri = m->primary;
 
-	cairo_rounded_rect(cr, 0, 0, (double)w, (double)h, 18.0);
-	cairo_set_source_rgba(cr, bg[0], bg[1], bg[2], 0.92);
+	cairo_rounded_rect(cr, 0.0, 0.0, (double)w, (double)h, 20.0);
+	cairo_set_source_rgba(cr, 0.068, 0.068, 0.078, 0.96);
 	cairo_fill(cr);
+	cairo_rounded_rect(cr, 0.5, 0.5, (double)w - 1.0, (double)h - 1.0, 20.0);
+	cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.075);
+	cairo_set_line_width(cr, 1.0);
+	cairo_stroke(cr);
 
+	/* Giant Pixel-Art Temperature on Top-Left */
 	char buf[64];
-	if (app->weather_loaded) snprintf(buf, sizeof(buf), "%d°C", app->weather_temp_c);
-	else snprintf(buf, sizeof(buf), "--°C");
-	v2_draw_text(cr, buf, 48, 72, "JetBrainsMono Nerd Font Bold 44", fg[0], fg[1], fg[2], 1.0, 0);
-	v2_draw_text(cr, app->weather_city[0] ? app->weather_city : TR("当前位置", "Local Weather"),
-		52, 118, "Sans Bold 14", fg[0], fg[1], fg[2], 0.95, 0);
-	v2_draw_text(cr, app->weather_desc[0] ? app->weather_desc : TR("联网后自动获取天气", "Connect to load weather"),
-		52, 144, "Sans 12", mut[0], mut[1], mut[2], 0.9, 0);
+	if (app->weather_loaded) snprintf(buf, sizeof(buf), "%dC", app->weather_temp_c);
+	else snprintf(buf, sizeof(buf), "--C");
+	di_draw_px_text(cr, 28.0, 28.0, buf, 7.6, 2.2, 1, true, 0.96, 0.96, 0.98, 0.98, 0);
 
-	/* 4 metric rings */
-	const char *ml[4] = { TR("体感", "Feels"), TR("湿度", "Humid"), TR("风速", "Wind"), TR("降雨", "Rain") };
+	v2_draw_text_ellip(cr, app->weather_city[0] ? app->weather_city : TR("当前位置", "Local Weather"),
+		28.0, 114.0, 250.0, "Bricolage Grotesque Bold 14", 0.94, 0.94, 0.98, 0.96, 0);
+	v2_draw_text_ellip(cr, app->weather_desc[0] ? app->weather_desc : TR("联网后自动获取天气", "Connect to load weather"),
+		28.0, 138.0, 250.0, "Bricolage Grotesque 11.5", 0.56, 0.56, 0.62, 0.94, 0);
+
+	/* 4 Minimalist OLED Metric Tiles on Top-Right */
+	const char *ml[4] = { TR("体感", "FEELS"), TR("湿度", "HUMID"), TR("风速", "WIND"), TR("降雨", "RAIN") };
 	char mv[4][24];
 	snprintf(mv[0], 24, "%d°", app->weather_loaded ? app->weather_feels_c : 0);
 	snprintf(mv[1], 24, "%d%%", app->weather_loaded ? app->weather_humid : 0);
-	snprintf(mv[2], 24, "%dkm/h", app->weather_loaded ? app->weather_wind_kmh : 0);
+	snprintf(mv[2], 24, "%dkm", app->weather_loaded ? app->weather_wind_kmh : 0);
 	snprintf(mv[3], 24, "%d%%", app->weather_loaded ? app->weather_rain_pct : 0);
-	double mf[4] = { 0.55, app->weather_humid / 100.0, clamp_d(app->weather_wind_kmh / 50.0, 0, 1), app->weather_rain_pct / 100.0 };
+	double mf[4] = {
+		clamp_d((app->weather_feels_c + 10.0) / 50.0, 0.1, 1.0),
+		clamp_d(app->weather_humid / 100.0, 0.0, 1.0),
+		clamp_d(app->weather_wind_kmh / 50.0, 0.0, 1.0),
+		clamp_d(app->weather_rain_pct / 100.0, 0.0, 1.0)
+	};
+	double m_w = 82.0, m_h = 98.0, m_gap = 8.0;
+	double m_x0 = (double)w - 22.0 - (4.0 * m_w + 3.0 * m_gap);
+	double m_y = 26.0;
 	for (int i = 0; i < 4; i++) {
-		double cx = (double)w - 310.0 + i * 76.0;
-		v2_draw_ring(cr, cx, 88, 26, 4.5, app->weather_loaded ? mf[i] : 0.2, pri, mut);
-		v2_draw_text(cr, mv[i], cx, 88, "JetBrainsMono Nerd Font Bold 10", fg[0], fg[1], fg[2], 1.0, 1);
-		v2_draw_text(cr, ml[i], cx, 130, "Sans 11", mut[0], mut[1], mut[2], 0.9, 1);
+		double cx = m_x0 + i * (m_w + m_gap);
+		cairo_rounded_rect(cr, cx, m_y, m_w, m_h, 14.0);
+		cairo_set_source_rgba(cr, 0.105, 0.105, 0.120, 0.95);
+		cairo_fill(cr);
+		v2_draw_text(cr, ml[i], cx + m_w * 0.5, m_y + 20.0, "JetBrainsMono Nerd Font Bold 9.5", 0.52, 0.52, 0.58, 0.95, 1);
+		v2_draw_text(cr, mv[i], cx + m_w * 0.5, m_y + 50.0, "JetBrainsMono Nerd Font Bold 15", 0.95, 0.95, 0.98, 0.98, 1);
+		di_draw_seg_hbar(cr, cx + 10.0, m_y + m_h - 20.0, m_w - 20.0, 6.0, 8,
+			app->weather_loaded ? mf[i] : 0.15, 0.92, 0.92, 0.96);
 	}
 
-	/* 8-hour strip */
-	double sx = 24, sw = ((double)w - 48 - 7 * 8) / 8.0, sy = 192, sh = (double)h - 216;
+	/* 8-Hour OLED Forecast Strip */
+	double sx = 22.0, sw = ((double)w - 44.0 - 7.0 * 8.0) / 8.0;
+	double sy = 166.0, sh = fmax(100.0, (double)h - sy - 18.0);
+	int tmin = 999, tmax = -999;
 	for (int i = 0; i < 8; i++) {
-		double bx = sx + i * (sw + 8);
+		if (app->weather_hourly_t[i] < tmin) tmin = app->weather_hourly_t[i];
+		if (app->weather_hourly_t[i] > tmax) tmax = app->weather_hourly_t[i];
+	}
+	if (tmax <= tmin) tmax = tmin + 1;
+	for (int i = 0; i < 8; i++) {
+		double bx = sx + i * (sw + 8.0);
 		cairo_rounded_rect(cr, bx, sy, sw, sh, 14.0);
-		cairo_set_source_rgba(cr, m->surface_container_high[0], m->surface_container_high[1], m->surface_container_high[2], 0.72);
+		cairo_set_source_rgba(cr, 0.105, 0.105, 0.120, 0.95);
 		cairo_fill(cr);
+		cairo_rounded_rect(cr, bx + 0.5, sy + 0.5, sw - 1.0, sh - 1.0, 14.0);
+		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.055);
+		cairo_set_line_width(cr, 1.0);
+		cairo_stroke(cr);
 		v2_draw_text(cr, app->weather_hourly_lbl[i][0] ? app->weather_hourly_lbl[i] : "--:00",
-			bx + sw * 0.5, sy + 24, "JetBrainsMono Nerd Font 10.5", mut[0], mut[1], mut[2], 0.9, 1);
+			bx + sw * 0.5, sy + 20.0, "JetBrainsMono Nerd Font 10", 0.54, 0.54, 0.60, 0.92, 1);
 		snprintf(buf, sizeof(buf), "%d°", app->weather_loaded ? app->weather_hourly_t[i] : 0);
-		v2_draw_text(cr, buf, bx + sw * 0.5, sy + sh * 0.62, "JetBrainsMono Nerd Font Bold 15", fg[0], fg[1], fg[2], 1.0, 1);
+		v2_draw_text(cr, buf, bx + sw * 0.5, sy + 50.0, "JetBrainsMono Nerd Font Bold 14.5", 0.95, 0.95, 0.98, 0.98, 1);
+		/* Mini relative temperature bar */
+		double tf = app->weather_loaded ? clamp_d((double)(app->weather_hourly_t[i] - tmin) / (double)(tmax - tmin), 0.18, 1.0) : 0.35;
+		double bh_max = fmax(16.0, sh - 80.0);
+		double bh_cur = bh_max * tf;
+		cairo_rounded_rect(cr, bx + sw * 0.5 - 3.0, sy + sh - 14.0 - bh_cur, 6.0, bh_cur, 3.0);
+		cairo_set_source_rgba(cr, 0.92, 0.92, 0.96, 0.85);
+		cairo_fill(cr);
 	}
 }
 
@@ -12703,6 +17780,11 @@ static void on_hub_audio_clicked(GtkButton *btn, gpointer data) {
 }
 
 static void on_hub_connect_clicked(GtkButton *btn, gpointer data) {
+	struct bar_app *app = data;
+	show_island(app, ISLAND_NETWORK, GTK_WIDGET(btn));
+}
+
+static void on_hub_wifi_clicked(GtkButton *btn, gpointer data) {
 	struct bar_app *app = data;
 	show_island(app, ISLAND_NETWORK, GTK_WIDGET(btn));
 }
@@ -12727,9 +17809,55 @@ static void on_hub_power_clicked(GtkButton *btn, gpointer data) {
 	show_island(app, ISLAND_POWER, GTK_WIDGET(btn));
 }
 
+static void on_hub_clock_chip_clicked(GtkButton *btn, gpointer data) {
+	(void)btn;
+	struct bar_app *app = data;
+	if (!app) return;
+	int target = (app->hub_active_tab == 0) ? 1 : 0;
+	if (target == 1 && !(app->media_available && app->media_track_str[0])) target = 0;
+	hub_apply_view(app, target);
+}
+
+static void on_hub_time_chip_clicked(GtkButton *btn, gpointer data) {
+	(void)btn;
+	struct bar_app *app = data;
+	if (!app) return;
+	if (app->hub_active_tab == 2) {
+		int back = app->hub_prev_tab;
+		if (back == 1 && !(app->media_available && app->media_track_str[0])) back = 0;
+		if (back == 2) back = 0;
+		hub_apply_view(app, back);
+	} else {
+		hub_apply_view(app, 2);
+	}
+}
+
+static void on_hub_back_chip_clicked(GtkButton *btn, gpointer data) {
+	(void)btn;
+	struct bar_app *app = data;
+	if (!app) return;
+	int back = app->hub_prev_tab;
+	if (back == 1 && !(app->media_available && app->media_track_str[0])) back = 0;
+	if (back < 0 || back >= 2) back = 0;
+	hub_apply_view(app, back);
+}
+
+static GtkWidget *make_ref_chip(struct bar_app *app, const char *glyph,
+		const char *tooltip, GCallback cb) {
+	GtkWidget *b = gtk_button_new_with_label(glyph);
+	gtk_widget_add_css_class(b, "ref-chip");
+	gtk_widget_set_focus_on_click(b, FALSE);
+	gtk_widget_set_tooltip_text(b, tooltip);
+	gtk_widget_set_size_request(b, 28, 24);
+	gtk_widget_set_valign(b, GTK_ALIGN_CENTER);
+	g_signal_connect(b, "clicked", cb, app);
+	return b;
+}
+
 static GtkWidget *build_single_hub_page(struct bar_app *app) {
-	GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
-	gtk_widget_add_css_class(page, "di-page");
+	/* Chrome-free reference panel: the stack fills the whole 780x324 card and
+	 * the only controls over it are the floating top-right chips. */
+	GtkWidget *page = gtk_overlay_new();
 	gtk_widget_set_hexpand(page, TRUE);
 	gtk_widget_set_vexpand(page, TRUE);
 
@@ -12741,13 +17869,14 @@ static GtkWidget *build_single_hub_page(struct bar_app *app) {
 	GtkWidget *tabs = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 	gtk_box_set_homogeneous(GTK_BOX(tabs), TRUE);
 	gtk_widget_set_hexpand(tabs, TRUE);
-	const char *tlbls[4] = {
-		TR("仪表盘", "Dashboard"),
+	const char *tlbls[5] = {
+		TR("时钟", "Clock"),
 		TR("媒体", "Media"),
+		TR("时间", "Time"),
 		TR("性能", "Performance"),
 		TR("天气", "Weather"),
 	};
-	for (int i = 0; i < 4; i++) {
+	for (int i = 0; i < 5; i++) {
 		GtkWidget *b = gtk_button_new_with_label(tlbls[i]);
 		gtk_widget_add_css_class(b, "hub-tab-btn");
 		if (i == 0) gtk_widget_add_css_class(b, "hub-tab-active");
@@ -12791,68 +17920,93 @@ static GtkWidget *build_single_hub_page(struct bar_app *app) {
 
 	app->hub_stack = gtk_stack_new();
 	gtk_stack_set_transition_type(GTK_STACK(app->hub_stack), GTK_STACK_TRANSITION_TYPE_CROSSFADE);
-	gtk_stack_set_transition_duration(GTK_STACK(app->hub_stack), 95);
+	gtk_stack_set_transition_duration(GTK_STACK(app->hub_stack), 300);
 	gtk_widget_set_hexpand(app->hub_stack, TRUE);
 	gtk_widget_set_vexpand(app->hub_stack, TRUE);
 
-	/* Tab 0: Dashboard */
-	GtkWidget *dash_ov = gtk_overlay_new();
+	/* Tab 0: OLED Pixel Clock + 3-Column BarMeters */
 	app->hub_dash_area = gtk_drawing_area_new();
 	gtk_widget_set_hexpand(app->hub_dash_area, TRUE);
 	gtk_widget_set_vexpand(app->hub_dash_area, TRUE);
 	gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(app->hub_dash_area), on_hub_dash_draw, app, NULL);
-	gtk_overlay_set_child(GTK_OVERLAY(dash_ov), app->hub_dash_area);
-	GtkWidget *d_ctrls = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-	gtk_widget_set_halign(d_ctrls, GTK_ALIGN_END);
-	gtk_widget_set_valign(d_ctrls, GTK_ALIGN_END);
-	gtk_widget_set_margin_end(d_ctrls, 38);
-	gtk_widget_set_margin_bottom(d_ctrls, 36);
-	GtkWidget *dp = gtk_button_new_with_label("⏮");
-	GtkWidget *dpp = gtk_button_new_with_label("⏯");
-	GtkWidget *dn = gtk_button_new_with_label("⏭");
-	gtk_widget_add_css_class(dp, "di-chip");
-	gtk_widget_add_css_class(dpp, "di-chip");
-	gtk_widget_add_css_class(dpp, "di-chip-active");
-	gtk_widget_add_css_class(dn, "di-chip");
-	g_signal_connect(dp, "clicked", G_CALLBACK(on_media_prev_clicked), app);
-	g_signal_connect(dpp, "clicked", G_CALLBACK(on_media_playpause_clicked), app);
-	g_signal_connect(dn, "clicked", G_CALLBACK(on_media_next_clicked), app);
-	gtk_box_append(GTK_BOX(d_ctrls), dp);
-	gtk_box_append(GTK_BOX(d_ctrls), dpp);
-	gtk_box_append(GTK_BOX(d_ctrls), dn);
-	gtk_overlay_add_overlay(GTK_OVERLAY(dash_ov), d_ctrls);
-	gtk_stack_add_named(GTK_STACK(app->hub_stack), dash_ov, "dash");
+	GtkGesture *dash_drag = gtk_gesture_drag_new();
+	g_signal_connect(dash_drag, "drag-begin", G_CALLBACK(on_di_meter_drag_begin), app);
+	g_signal_connect(dash_drag, "drag-update", G_CALLBACK(on_di_meter_drag_update), app);
+	g_signal_connect(dash_drag, "drag-end", G_CALLBACK(on_di_meter_drag_end), app);
+	gtk_widget_add_controller(app->hub_dash_area, GTK_EVENT_CONTROLLER(dash_drag));
+	gtk_stack_add_named(GTK_STACK(app->hub_stack), app->hub_dash_area, "dash");
 
-	/* Tab 1: Media */
+	/* Tab 1: Media + Mirrored CAVA + 3-Column BarMeters */
 	GtkWidget *med_ov = gtk_overlay_new();
 	app->hub_media_area = gtk_drawing_area_new();
 	gtk_widget_set_hexpand(app->hub_media_area, TRUE);
 	gtk_widget_set_vexpand(app->hub_media_area, TRUE);
 	gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(app->hub_media_area), on_hub_media_draw, app, NULL);
+	GtkGesture *med_drag = gtk_gesture_drag_new();
+	g_signal_connect(med_drag, "drag-begin", G_CALLBACK(on_di_meter_drag_begin), app);
+	g_signal_connect(med_drag, "drag-update", G_CALLBACK(on_di_meter_drag_update), app);
+	g_signal_connect(med_drag, "drag-end", G_CALLBACK(on_di_meter_drag_end), app);
+	gtk_widget_add_controller(app->hub_media_area, GTK_EVENT_CONTROLLER(med_drag));
 	gtk_overlay_set_child(GTK_OVERLAY(med_ov), app->hub_media_area);
 	GtkWidget *m_ctrls = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+	gtk_widget_add_css_class(m_ctrls, "ref-transport-row");
 	gtk_widget_set_halign(m_ctrls, GTK_ALIGN_START);
 	gtk_widget_set_valign(m_ctrls, GTK_ALIGN_END);
-	gtk_widget_set_margin_start(m_ctrls, 266);
-	gtk_widget_set_margin_bottom(m_ctrls, 64);
-	GtkWidget *mp = gtk_button_new_with_label("⏮");
-	GtkWidget *mpp = gtk_button_new_with_label("⏯");
-	GtkWidget *mn = gtk_button_new_with_label("⏭");
-	gtk_widget_add_css_class(mp, "di-chip");
-	gtk_widget_add_css_class(mpp, "di-chip");
-	gtk_widget_add_css_class(mpp, "di-chip-active");
-	gtk_widget_add_css_class(mn, "di-chip");
-	gtk_widget_set_size_request(mpp, 64, 34);
+	gtk_widget_set_margin_start(m_ctrls, 280);
+	gtk_widget_set_margin_bottom(m_ctrls, 46);
+	GtkWidget *mp = gtk_button_new_with_label("󰒮");
+	GtkWidget *mpp = gtk_button_new_with_label("󰐊");
+	GtkWidget *mn = gtk_button_new_with_label("󰒭");
+	app->hub_shuffle_btn = gtk_button_new_with_label("󰒞");
+	app->hub_loop_btn = gtk_button_new_with_label("󰑖");
+	app->hub_play_btn = mpp;
+	gtk_widget_add_css_class(mp, "ref-transport-btn");
+	gtk_widget_add_css_class(mpp, "ref-transport-btn");
+	gtk_widget_add_css_class(mpp, "ref-transport-primary");
+	gtk_widget_add_css_class(mn, "ref-transport-btn");
+	gtk_widget_add_css_class(app->hub_shuffle_btn, "ref-transport-btn");
+	gtk_widget_add_css_class(app->hub_loop_btn, "ref-transport-btn");
+	gtk_widget_set_focus_on_click(mp, FALSE);
+	gtk_widget_set_focus_on_click(mpp, FALSE);
+	gtk_widget_set_focus_on_click(mn, FALSE);
+	gtk_widget_set_focus_on_click(app->hub_shuffle_btn, FALSE);
+	gtk_widget_set_focus_on_click(app->hub_loop_btn, FALSE);
+	gtk_widget_set_tooltip_text(app->hub_shuffle_btn, TR("随机播放", "Shuffle"));
+	gtk_widget_set_tooltip_text(app->hub_loop_btn, TR("循环播放", "Loop"));
+	g_signal_connect(app->hub_shuffle_btn, "clicked", G_CALLBACK(on_shuffle_clicked), app);
+	g_signal_connect(app->hub_loop_btn, "clicked", G_CALLBACK(on_loop_clicked), app);
+	gtk_widget_set_size_request(mp, 34, 34);
+	gtk_widget_set_size_request(mpp, 44, 36);
+	gtk_widget_set_size_request(mn, 34, 34);
+	gtk_widget_set_size_request(app->hub_shuffle_btn, 34, 34);
+	gtk_widget_set_size_request(app->hub_loop_btn, 34, 34);
 	g_signal_connect(mp, "clicked", G_CALLBACK(on_media_prev_clicked), app);
 	g_signal_connect(mpp, "clicked", G_CALLBACK(on_media_playpause_clicked), app);
 	g_signal_connect(mn, "clicked", G_CALLBACK(on_media_next_clicked), app);
+	gtk_box_append(GTK_BOX(m_ctrls), app->hub_shuffle_btn);
 	gtk_box_append(GTK_BOX(m_ctrls), mp);
 	gtk_box_append(GTK_BOX(m_ctrls), mpp);
 	gtk_box_append(GTK_BOX(m_ctrls), mn);
+	gtk_box_append(GTK_BOX(m_ctrls), app->hub_loop_btn);
+	app->hub_media_ctrls = m_ctrls;
+	media_modes_sync_buttons(app);
 	gtk_overlay_add_overlay(GTK_OVERLAY(med_ov), m_ctrls);
+	lyrics_sync_button(app);
+	hub_media_panel_sync(app);
+
 	gtk_stack_add_named(GTK_STACK(app->hub_stack), med_ov, "media");
 
-	/* Tab 2: Performance */
+	/* Tab 2: Time Tools (Timer / Stopwatch / Focus / Alarm) */
+	app->hub_time_area = gtk_drawing_area_new();
+	gtk_widget_set_hexpand(app->hub_time_area, TRUE);
+	gtk_widget_set_vexpand(app->hub_time_area, TRUE);
+	gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(app->hub_time_area), on_hub_time_draw, app, NULL);
+	GtkGesture *time_click = gtk_gesture_click_new();
+	g_signal_connect(time_click, "pressed", G_CALLBACK(on_hub_time_clicked), app);
+	gtk_widget_add_controller(app->hub_time_area, GTK_EVENT_CONTROLLER(time_click));
+	gtk_stack_add_named(GTK_STACK(app->hub_stack), app->hub_time_area, "time");
+
+	/* Tab 3: Performance */
 	app->hub_perf_area = gtk_drawing_area_new();
 	gtk_widget_set_hexpand(app->hub_perf_area, TRUE);
 	gtk_widget_set_vexpand(app->hub_perf_area, TRUE);
@@ -12868,337 +18022,75 @@ static GtkWidget *build_single_hub_page(struct bar_app *app) {
 	gtk_overlay_set_child(GTK_OVERLAY(w_ov), app->hub_weather_area);
 	gtk_stack_add_named(GTK_STACK(app->hub_stack), w_ov, "weather");
 
-	gtk_box_append(GTK_BOX(page), tabs_row);
-	gtk_box_append(GTK_BOX(page), app->hub_stack);
+	gtk_overlay_set_child(GTK_OVERLAY(page), app->hub_stack);
+
+	/* Reference-style floating chips: no navigation bar, just compact
+	 * top-right controls over the panel. */
+	app->hub_chips = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+	gtk_widget_add_css_class(app->hub_chips, "ref-chips");
+	gtk_widget_set_halign(app->hub_chips, GTK_ALIGN_END);
+	gtk_widget_set_valign(app->hub_chips, GTK_ALIGN_START);
+	gtk_widget_set_margin_top(app->hub_chips, 12);
+	gtk_widget_set_margin_end(app->hub_chips, 20);
+
+	app->hub_lyrics_btn = make_ref_chip(app, "󰨖", TR("歌词", "Lyrics"),
+		G_CALLBACK(on_hub_lyrics_clicked));
+	app->hub_clock_chip = make_ref_chip(app, "󰥔", TR("时钟 / 媒体", "Clock / Media"),
+		G_CALLBACK(on_hub_clock_chip_clicked));
+	app->hub_mixer_btn = make_ref_chip(app, "󰕾", TR("每应用音量", "App volume"),
+		G_CALLBACK(on_hub_mixer_clicked));
+	app->hub_queue_btn = make_ref_chip(app, "󰐑", TR("播放列表", "Playlist"),
+		G_CALLBACK(on_hub_queue_clicked));
+	app->hub_time_chip = make_ref_chip(app, "󱎫", TR("时间工具", "Time tools"),
+		G_CALLBACK(on_hub_time_chip_clicked));
+	GtkWidget *wifi_chip = make_ref_chip(app, "󰤨", "Wi-Fi",
+		G_CALLBACK(on_hub_wifi_clicked));
+	app->hub_wp_chip = make_ref_chip(app, "󰸉", TR("壁纸", "Wallpaper"),
+		G_CALLBACK(on_hub_wallpaper_clicked));
+	app->hub_pin_chip = make_ref_chip(app, "󰐃", TR("极简单时间胶囊", "Time-only pill"),
+		G_CALLBACK(on_hub_pin_clicked));
+	GtkWidget *set_chip = make_ref_chip(app, "󰒓", TR("设置", "Settings"),
+		G_CALLBACK(on_hub_settings_clicked));
+	GtkWidget *close_chip = make_ref_chip(app, "󰅖", TR("收起", "Close"),
+		G_CALLBACK(on_hub_close_clicked));
+	gtk_widget_add_css_class(close_chip, "ref-chip-danger");
+
+	gtk_box_append(GTK_BOX(app->hub_chips), app->hub_lyrics_btn);
+	gtk_box_append(GTK_BOX(app->hub_chips), app->hub_clock_chip);
+	gtk_box_append(GTK_BOX(app->hub_chips), app->hub_mixer_btn);
+	gtk_box_append(GTK_BOX(app->hub_chips), app->hub_queue_btn);
+	gtk_box_append(GTK_BOX(app->hub_chips), app->hub_time_chip);
+	gtk_box_append(GTK_BOX(app->hub_chips), wifi_chip);
+	gtk_box_append(GTK_BOX(app->hub_chips), app->hub_wp_chip);
+	gtk_box_append(GTK_BOX(app->hub_chips), app->hub_pin_chip);
+	gtk_box_append(GTK_BOX(app->hub_chips), set_chip);
+	gtk_box_append(GTK_BOX(app->hub_chips), close_chip);
+	gtk_overlay_add_overlay(GTK_OVERLAY(page), app->hub_chips);
+
+	app->hub_back_chip = make_ref_chip(app, "󰅁", TR("返回", "Back"),
+		G_CALLBACK(on_hub_back_chip_clicked));
+	gtk_widget_set_halign(app->hub_back_chip, GTK_ALIGN_START);
+	gtk_widget_set_valign(app->hub_back_chip, GTK_ALIGN_CENTER);
+	gtk_widget_set_margin_start(app->hub_back_chip, 10);
+	gtk_widget_set_visible(app->hub_back_chip, FALSE);
+	gtk_overlay_add_overlay(GTK_OVERLAY(page), app->hub_back_chip);
+
+	(void)tabs_row;
 	return page;
 }
 
 /* --- Feature 3: Refined Hand-Drawn Vector Radial Node Wi-Fi & Bluetooth Hub --- */
-static void v2_draw_glyph_wifi(cairo_t *cr, double cx, double cy, double s,
-		double r, double g, double b, double a) {
-	cairo_set_source_rgba(cr, r, g, b, a);
-	cairo_set_line_width(cr, fmax(1.6, s * 0.12));
-	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-	double oy = cy + s * 0.30;
-	for (int k = 1; k <= 3; k++) {
-		double rr = s * (0.28 * k);
-		cairo_new_path(cr);
-		cairo_arc(cr, cx, oy, rr, -M_PI * 0.78, -M_PI * 0.22);
-		cairo_stroke(cr);
-	}
-	cairo_new_path(cr);
-	cairo_arc(cr, cx, oy, s * 0.10, 0.0, 2.0 * M_PI);
-	cairo_fill(cr);
-}
 
-static void v2_draw_glyph_bt(cairo_t *cr, double cx, double cy, double s,
-		double r, double g, double b, double a) {
-	cairo_set_source_rgba(cr, r, g, b, a);
-	cairo_set_line_width(cr, fmax(1.6, s * 0.12));
-	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-	cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
-	cairo_new_path(cr);
-	cairo_move_to(cr, cx - s * 0.32, cy - s * 0.24);
-	cairo_line_to(cr, cx + s * 0.32, cy + s * 0.28);
-	cairo_line_to(cr, cx, cy + s * 0.56);
-	cairo_line_to(cr, cx, cy - s * 0.56);
-	cairo_line_to(cr, cx + s * 0.32, cy - s * 0.28);
-	cairo_line_to(cr, cx - s * 0.32, cy + s * 0.24);
-	cairo_stroke(cr);
-}
 
-static void v2_draw_node_icon(cairo_t *cr, int kind, double cx, double cy,
-		const double *col) {
-	cairo_set_source_rgba(cr, col[0], col[1], col[2], 0.90);
-	cairo_set_line_width(cr, 1.45);
-	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-	cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
-	cairo_new_path(cr);
-	switch (kind) {
-	case 0: /* Wave/Band */
-		cairo_move_to(cr, cx - 6, cy);
-		cairo_line_to(cr, cx - 3, cy - 4);
-		cairo_line_to(cr, cx, cy + 4);
-		cairo_line_to(cr, cx + 3, cy - 3);
-		cairo_line_to(cr, cx + 6, cy);
-		cairo_stroke(cr);
-		break;
-	case 1: /* Globe/IP */
-		cairo_arc(cr, cx, cy, 5.5, 0.0, 2.0 * M_PI);
-		cairo_stroke(cr);
-		cairo_new_path(cr);
-		cairo_move_to(cr, cx - 5.5, cy);
-		cairo_line_to(cr, cx + 5.5, cy);
-		cairo_move_to(cr, cx, cy - 5.5);
-		cairo_line_to(cr, cx, cy + 5.5);
-		cairo_stroke(cr);
-		break;
-	case 2: /* Signal bars */
-		for (int i = 0; i < 3; i++) {
-			double bx = cx - 4.5 + i * 4.5;
-			double bh = 3.5 + i * 3.0;
-			cairo_move_to(cr, bx, cy + 5.0);
-			cairo_line_to(cr, bx, cy + 5.0 - bh);
-		}
-		cairo_stroke(cr);
-		break;
-	case 3: /* Shield/Lock */
-		cairo_rounded_rect(cr, cx - 4.5, cy - 1.0, 9.0, 6.5, 1.5);
-		cairo_stroke(cr);
-		cairo_new_path(cr);
-		cairo_arc(cr, cx, cy - 1.0, 2.8, M_PI, 0.0);
-		cairo_stroke(cr);
-		break;
-	case 4: /* Search lens */
-		cairo_arc(cr, cx - 1.2, cy - 1.2, 4.2, 0.0, 2.0 * M_PI);
-		cairo_stroke(cr);
-		cairo_new_path(cr);
-		cairo_move_to(cr, cx + 1.8, cy + 1.8);
-		cairo_line_to(cr, cx + 5.2, cy + 5.2);
-		cairo_stroke(cr);
-		break;
-	case 5: /* Chip/MAC */
-		cairo_rounded_rect(cr, cx - 4.5, cy - 4.5, 9.0, 9.0, 2.0);
-		cairo_stroke(cr);
-		cairo_new_path(cr);
-		cairo_arc(cr, cx, cy, 1.8, 0.0, 2.0 * M_PI);
-		cairo_fill(cr);
-		break;
-	case 6: /* Battery */
-		cairo_rounded_rect(cr, cx - 6.0, cy - 3.5, 10.5, 7.0, 1.5);
-		cairo_stroke(cr);
-		cairo_new_path(cr);
-		cairo_move_to(cr, cx + 5.5, cy - 1.5);
-		cairo_line_to(cr, cx + 5.5, cy + 1.5);
-		cairo_stroke(cr);
-		break;
-	default: /* Audio Headphones */
-		cairo_arc(cr, cx, cy + 0.5, 4.8, M_PI, 0.0);
-		cairo_stroke(cr);
-		cairo_rounded_rect(cr, cx - 6.0, cy + 0.5, 2.6, 5.0, 1.2);
-		cairo_fill(cr);
-		cairo_rounded_rect(cr, cx + 3.4, cy + 0.5, 2.6, 5.0, 1.2);
-		cairo_fill(cr);
-		break;
-	}
-}
 
-static void v2_draw_float_node(cairo_t *cr, double cx, double cy, double r_core,
-		double nx, double ny, bool draw_link, int icon_kind, const char *title, const char *sub,
-		const double *fg, const double *mut, const double *card_bg, const double *accent) {
-	double cw = 166.0, ch = 50.0;
-	double bx = nx - cw * 0.5;
-	double by = ny - ch * 0.5;
 
-	(void)cx; (void)cy; (void)r_core; (void)draw_link;
 
-	/* Crisp subtle 2px shadow underneath card */
-	cairo_rounded_rect(cr, bx, by + 2.0, cw, ch, 14.0);
-	cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.07);
-	cairo_fill(cr);
 
-	/* Card body with subtle 1px border */
-	cairo_rounded_rect(cr, bx, by, cw, ch, 14.0);
-	cairo_set_source_rgba(cr, card_bg[0], card_bg[1], card_bg[2], 0.96);
-	cairo_fill_preserve(cr);
-	cairo_set_source_rgba(cr, fg[0], fg[1], fg[2], 0.12);
-	cairo_set_line_width(cr, 1.0);
-	cairo_stroke(cr);
 
-	/* Mini icon badge */
-	cairo_rounded_rect(cr, bx + 10.0, by + 11.0, 28.0, 28.0, 9.0);
-	cairo_set_source_rgba(cr, accent[0], accent[1], accent[2], 0.14);
-	cairo_fill(cr);
-	v2_draw_node_icon(cr, icon_kind, bx + 24.0, by + 25.0, accent);
 
-	v2_draw_text_ellip(cr, title, bx + 46.0, by + 18.0, cw - 54.0,
-		"JetBrainsMono Nerd Font Bold 10.8", fg[0], fg[1], fg[2], 0.98, 0);
-	v2_draw_text_ellip(cr, sub, bx + 46.0, by + 34.0, cw - 54.0,
-		"Sans 9.8", mut[0], mut[1], mut[2], 0.85, 0);
-}
 
-static void v2_draw_organic_ring(cairo_t *cr, double cx, double cy,
-		double base_r, double amp1, double amp2, int n1, int n2, double phase,
-		double r, double g, double b, double a, double lw, bool fill) {
-	const int steps = 96;
-	cairo_new_path(cr);
-	for (int i = 0; i <= steps; i++) {
-		double th = ((double)i / (double)steps) * 2.0 * M_PI;
-		double rr = base_r
-			+ amp1 * sin(n1 * th + phase)
-			+ amp2 * cos(n2 * th - phase * 0.65);
-		double px = cx + cos(th) * rr;
-		double py = cy + sin(th) * rr;
-		if (i == 0) cairo_move_to(cr, px, py);
-		else cairo_line_to(cr, px, py);
-	}
-	cairo_close_path(cr);
-	cairo_set_source_rgba(cr, r, g, b, a);
-	if (fill) {
-		cairo_fill(cr);
-	} else {
-		cairo_set_line_width(cr, lw);
-		cairo_stroke(cr);
-	}
-}
 
-static gboolean on_conn_float_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer data) {
-	(void)clock;
-	struct bar_app *app = data;
-	if (!app || app->island_phase == ANIM_HIDDEN ||
-			(app->island_page != ISLAND_NETWORK && app->island_page != ISLAND_BLUETOOTH)) {
-		if (app) {
-			if (widget == app->conn_wifi_hub_area) app->conn_wifi_tick_id = 0;
-			else if (widget == app->conn_bt_hub_area) app->conn_bt_tick_id = 0;
-		}
-		return G_SOURCE_REMOVE;
-	}
-	gtk_widget_queue_draw(widget);
-	return G_SOURCE_CONTINUE;
-}
 
-static void draw_radial_conn_hub(cairo_t *cr, int w, int h, struct bar_app *app, bool is_bt) {
-	const struct m3_palette *m = &app->m3;
-	double cx = (double)w * 0.5, cy = (double)h * 0.5;
-	double r_core = 62.0;
-	double ph = ((double)g_get_monotonic_time() / 1e6) * 0.65;
-	double accent[3];
-	if (is_bt) {
-		accent[0] = m->tertiary[0]; accent[1] = m->tertiary[1]; accent[2] = m->tertiary[2];
-	} else {
-		accent[0] = m->primary[0]; accent[1] = m->primary[1]; accent[2] = m->primary[2];
-	}
-	bool is_conn = is_bt
-		? (app->bt_connected && app->bt_dev_cur[0] != '\0')
-		: (app->wifi_ssid_cur[0] != '\0');
-
-	/* Slowly orbiting organic irregular rings */
-	v2_draw_organic_ring(cr, cx, cy, r_core + 14.0, 4.5, 2.5, 3, 5, ph * 1.15,
-		accent[0], accent[1], accent[2], 0.16, 1.0, true);
-	v2_draw_organic_ring(cr, cx, cy, r_core + 44.0, 6.0, 3.5, 3, 4, -ph * 0.85,
-		accent[0], accent[1], accent[2], 0.14, 1.3, false);
-	v2_draw_organic_ring(cr, cx, cy, r_core + 92.0, 8.5, 4.5, 2, 5, ph * 0.55,
-		m->on_surface[0], m->on_surface[1], m->on_surface[2], 0.08, 1.1, false);
-
-	/* Soft radial glow behind center node */
-	cairo_pattern_t *glow = cairo_pattern_create_radial(cx, cy, r_core * 0.6, cx, cy, r_core * 2.1);
-	cairo_pattern_add_color_stop_rgba(glow, 0.0, accent[0], accent[1], accent[2], 0.20);
-	cairo_pattern_add_color_stop_rgba(glow, 1.0, accent[0], accent[1], accent[2], 0.0);
-	cairo_set_source(cr, glow);
-	cairo_new_path(cr);
-	cairo_arc(cr, cx, cy, r_core * 2.1, 0.0, 2.0 * M_PI);
-	cairo_fill(cr);
-	cairo_pattern_destroy(glow);
-
-	double rot = is_bt ? app->bt_orbit.angle : app->wifi_orbit.angle;
-	double rc = cos(rot), rs = sin(rot);
-	if (!is_bt) {
-		const char *band = app->wifi_band[0] ? app->wifi_band : "2.4 / 5 GHz";
-		const char *ip = app->wifi_ip[0] ? app->wifi_ip : "--";
-		const char *sec = app->wifi_sec[0] ? app->wifi_sec : "WPA2/3";
-		char sig[24];
-		snprintf(sig, sizeof(sig), "%d%%", app->wifi_sig > 0 ? app->wifi_sig : 0);
-		const double rx_e = 196.0, ry_e = 124.0;
-		const double bx[5] = { -196.0, -196.0,  196.0,  196.0,   0.0 };
-		const double by[5] = {  -60.0,   56.0,  -60.0,   56.0, 124.0 };
-		double nx[5], ny[5];
-		for (int i = 0; i < 5; i++) {
-			double ux = bx[i] / rx_e, uy = by[i] / ry_e;
-			nx[i] = cx + (ux * rc - uy * rs) * rx_e;
-			ny[i] = cy + (ux * rs + uy * rc) * ry_e;
-		}
-		v2_draw_float_node(cr, cx, cy, r_core, nx[0], ny[0], is_conn, 0, band, TR("频段", "Band"), m->on_surface, m->on_surface_variant, m->surface_container, accent);
-		v2_draw_float_node(cr, cx, cy, r_core, nx[1], ny[1], is_conn, 1, ip, TR("IP 地址", "IP Address"), m->on_surface, m->on_surface_variant, m->surface_container, accent);
-		v2_draw_float_node(cr, cx, cy, r_core, nx[2], ny[2], is_conn, 4, TR("扫描网络", "Scan Wi-Fi"), TR("右上角切换列表", "Open List"), m->on_surface, m->on_surface_variant, m->surface_container, accent);
-		v2_draw_float_node(cr, cx, cy, r_core, nx[3], ny[3], is_conn, 2, sig, TR("信号强度", "Signal"), m->on_surface, m->on_surface_variant, m->surface_container, accent);
-		v2_draw_float_node(cr, cx, cy, r_core, nx[4], ny[4], is_conn, 3, sec, TR("安全协议", "Security"), m->on_surface, m->on_surface_variant, m->surface_container, accent);
-	} else {
-		const char *mac = app->bt_mac[0] ? app->bt_mac : "--:--:--:--";
-		const char *bat = app->bt_bat_str[0] ? app->bt_bat_str : "--%";
-		const char *prof = app->bt_profile[0] ? app->bt_profile : "A2DP";
-		const double rx_e = 198.0, ry_e = 118.0;
-		const double bx[4] = {    0.0, -198.0,  198.0,   0.0 };
-		const double by[4] = { -118.0,    0.0,    0.0, 118.0 };
-		double nx[4], ny[4];
-		for (int i = 0; i < 4; i++) {
-			double ux = bx[i] / rx_e, uy = by[i] / ry_e;
-			nx[i] = cx + (ux * rc - uy * rs) * rx_e;
-			ny[i] = cy + (ux * rs + uy * rc) * ry_e;
-		}
-		v2_draw_float_node(cr, cx, cy, r_core, nx[0], ny[0], is_conn, 4, TR("扫描设备", "Scan Devices"), TR("右上角切换列表", "Open List"), m->on_surface, m->on_surface_variant, m->surface_container, accent);
-		v2_draw_float_node(cr, cx, cy, r_core, nx[1], ny[1], is_conn, 5, mac, TR("MAC 地址", "MAC Address"), m->on_surface, m->on_surface_variant, m->surface_container, accent);
-		v2_draw_float_node(cr, cx, cy, r_core, nx[2], ny[2], is_conn, 6, bat, TR("电量", "Battery"), m->on_surface, m->on_surface_variant, m->surface_container, accent);
-		v2_draw_float_node(cr, cx, cy, r_core, nx[3], ny[3], is_conn, 7, prof, TR("音频配置", "Audio Profile"), m->on_surface, m->on_surface_variant, m->surface_container, accent);
-	}
-
-	/* Core translucent halo + crisp main circle */
-	cairo_new_path(cr);
-	cairo_set_source_rgba(cr, accent[0], accent[1], accent[2], 0.18);
-	cairo_arc(cr, cx, cy, r_core + 12.0, 0.0, 2.0 * M_PI);
-	cairo_fill(cr);
-
-	cairo_new_path(cr);
-	cairo_set_source_rgba(cr, accent[0], accent[1], accent[2], 0.96);
-	cairo_arc(cr, cx, cy, r_core, 0.0, 2.0 * M_PI);
-	cairo_fill_preserve(cr);
-	cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.25);
-	cairo_set_line_width(cr, 1.4);
-	cairo_stroke(cr);
-
-	const char *core_name = is_bt
-		? (app->bt_dev_cur[0] ? app->bt_dev_cur : TR("蓝牙", "Bluetooth"))
-		: (app->wifi_ssid_cur[0] ? app->wifi_ssid_cur : "Wi-Fi");
-	double text_lum = 0.299 * accent[0] + 0.587 * accent[1] + 0.114 * accent[2];
-	double tr = (text_lum > 0.56) ? 0.09 : 0.98;
-	if (is_bt) v2_draw_glyph_bt(cr, cx, cy - 20.0, 20.0, tr, tr, tr, 0.98);
-	else v2_draw_glyph_wifi(cr, cx, cy - 18.0, 20.0, tr, tr, tr, 0.98);
-	v2_draw_text_ellip(cr, core_name, cx, cy + 12.0, r_core * 1.72, "Sans Bold 11.5", tr, tr, tr, 0.98, 1);
-	v2_draw_text(cr, is_conn ? TR("已连接", "Connected") : TR("未连接", "Disconnected"),
-		cx, cy + 30.0, "Sans 9.5", tr, tr, tr, 0.80, 1);
-}
-
-static void on_radial_wifi_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
-	(void)area;
-	draw_radial_conn_hub(cr, w, h, data, false);
-}
-
-static void on_radial_bt_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
-	(void)area;
-	draw_radial_conn_hub(cr, w, h, data, true);
-}
-
-static void on_conn_toggle_wifi_list(GtkButton *btn, gpointer data) {
-	(void)btn;
-	struct bar_app *app = data;
-	app->conn_wifi_list_mode = !app->conn_wifi_list_mode;
-	if (app->conn_wifi_mode_stack) {
-		gtk_stack_set_visible_child_name(GTK_STACK(app->conn_wifi_mode_stack),
-			app->conn_wifi_list_mode ? "list" : "hub");
-	}
-	if (app->conn_wifi_list_mode) refresh_network_bt_page(app, true);
-}
-
-static void on_conn_toggle_bt_list(GtkButton *btn, gpointer data) {
-	(void)btn;
-	struct bar_app *app = data;
-	app->conn_bt_list_mode = !app->conn_bt_list_mode;
-	if (app->conn_bt_mode_stack) {
-		gtk_stack_set_visible_child_name(GTK_STACK(app->conn_bt_mode_stack),
-			app->conn_bt_list_mode ? "list" : "hub");
-	}
-	if (app->conn_bt_list_mode) on_bt_scan_clicked(NULL, app);
-}
-
-static void on_conn_pwr_clicked(GtkButton *btn, gpointer data) {
-	(void)btn;
-	struct bar_app *app = data;
-	const char *page = app->conn_sub_stack ? gtk_stack_get_visible_child_name(GTK_STACK(app->conn_sub_stack)) : "wifi";
-	if (page && strcmp(page, "bt") == 0) {
-		if (app->bt_sw) gtk_switch_set_active(GTK_SWITCH(app->bt_sw), !gtk_switch_get_active(GTK_SWITCH(app->bt_sw)));
-	} else {
-		if (app->net_wifi_sw) gtk_switch_set_active(GTK_SWITCH(app->net_wifi_sw), !gtk_switch_get_active(GTK_SWITCH(app->net_wifi_sw)));
-	}
-}
 
 /* --- Feature 4: Style-2 Clock Dashboard + App Usage Chart + Visual Display Settings --- */
 static double orbit_wrap_delta(double d) {
@@ -13300,15 +18192,9 @@ static gboolean on_##PREFIX##_orbit_scroll(GtkEventControllerScroll *ctrl, doubl
 	return TRUE; \
 }
 
-DEFINE_ORBIT_HANDLERS(clock, clk_orbit, app->clock_tank_area, (app->bar_style == 2),
+DEFINE_ORBIT_HANDLERS(clock, clk_orbit, app->clock_tank_area, false,
 	(216.0 + ((double)w - 216.0 - 200.0) * 0.5), ((double)h * 0.5),
 	(x >= 216.0 && x <= (double)w - 190.0))
-
-DEFINE_ORBIT_HANDLERS(wifi, wifi_orbit, app->conn_wifi_hub_area, true,
-	((double)w * 0.5), ((double)h * 0.5), true)
-
-DEFINE_ORBIT_HANDLERS(bt, bt_orbit, app->conn_bt_hub_area, true,
-	((double)w * 0.5), ((double)h * 0.5), true)
 
 static void on_style2_clock_draw(cairo_t *cr, int w, int h, struct bar_app *app) {
 	const struct m3_palette *m = &app->m3;
@@ -13335,13 +18221,13 @@ static void on_style2_clock_draw(cairo_t *cr, int w, int h, struct bar_app *app)
 		static const char *en_mons[12] = {"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
 		snprintf(mbuf, sizeof(mbuf), "%s %d", en_mons[mo % 12], yr);
 	}
-	v2_draw_text(cr, mbuf, 16, 22, "Sans Bold 13", fg[0], fg[1], fg[2], 1.0, 0);
+	v2_draw_text(cr, mbuf, 16, 22, "Bricolage Grotesque Bold 13", fg[0], fg[1], fg[2], 1.0, 0);
 	static const char *zh_dows[7] = {"一","二","三","四","五","六","日"};
 	static const char *en_dows[7] = {"Mo","Tu","We","Th","Fr","Sa","Su"};
 	const char *const *dows = is_zh_locale() ? zh_dows : en_dows;
 	double cw = (cal_w - 24.0) / 7.0;
 	for (int d = 0; d < 7; d++) {
-		v2_draw_text(cr, dows[d], 12.0 + cw * (d + 0.5), 50, "Sans 10", mut[0], mut[1], mut[2], 0.85, 1);
+		v2_draw_text(cr, dows[d], 12.0 + cw * (d + 0.5), 50, "Bricolage Grotesque 10", mut[0], mut[1], mut[2], 0.85, 1);
 	}
 	struct tm first = { .tm_year = yr - 1900, .tm_mon = mo, .tm_mday = 1 };
 	mktime(&first);
@@ -13376,7 +18262,7 @@ static void on_style2_clock_draw(cairo_t *cr, int w, int h, struct bar_app *app)
 	strftime(date_s, sizeof(date_s), "%Y-%m-%d · %A", &tm_n);
 	v2_draw_text(cr, hm, ccx - 22, ccy - 8, "JetBrainsMono Nerd Font Bold 38", fg[0], fg[1], fg[2], 1.0, 1);
 	v2_draw_text(cr, sec, ccx + 54, ccy + 4, "JetBrainsMono Nerd Font Bold 14", mut[0], mut[1], mut[2], 0.9, 0);
-	v2_draw_text(cr, date_s, ccx, ccy + 28, "Sans 11", mut[0], mut[1], mut[2], 0.9, 1);
+	v2_draw_text(cr, date_s, ccx, ccy + 28, "Bricolage Grotesque 11", mut[0], mut[1], mut[2], 0.9, 1);
 
 	double orbit_off = app->clk_orbit.angle;
 	for (int i = 0; i < 8; i++) {
@@ -13399,13 +18285,13 @@ static void on_style2_clock_draw(cairo_t *cr, int w, int h, struct bar_app *app)
 	if (app->weather_loaded) snprintf(big_t, sizeof(big_t), "%d°", app->weather_temp_c);
 	else snprintf(big_t, sizeof(big_t), "--°");
 	v2_draw_text(cr, big_t, rx + 95, 58, "JetBrainsMono Nerd Font Bold 44", pri[0], pri[1], pri[2], 1.0, 1);
-	v2_draw_text(cr, app->weather_desc[0] ? app->weather_desc : "Clear", rx + 95, 102, "Sans 12", mut[0], mut[1], mut[2], 0.92, 1);
+	v2_draw_text(cr, app->weather_desc[0] ? app->weather_desc : "Clear", rx + 95, 102, "Bricolage Grotesque 12", mut[0], mut[1], mut[2], 0.92, 1);
 	const char *ml[4] = { "WIND", "HUM", "RAIN", "FEEL" };
 	double mf[4] = { clamp_d(app->weather_wind_kmh/40.0, 0, 1), app->weather_humid/100.0, app->weather_rain_pct/100.0, 0.55 };
 	for (int i = 0; i < 4; i++) {
 		double cx = rx + 24 + i * 47;
 		v2_draw_ring(cr, cx, 184, 18, 3.0, app->weather_loaded ? mf[i] : 0.25, pri, mut);
-		v2_draw_text(cr, ml[i], cx, 214, "Sans 8", mut[0], mut[1], mut[2], 0.85, 1);
+		v2_draw_text(cr, ml[i], cx, 214, "Bricolage Grotesque 8", mut[0], mut[1], mut[2], 0.85, 1);
 	}
 }
 
@@ -13441,7 +18327,7 @@ static void on_usage_chart_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h,
 		else cairo_set_source_rgba(cr, mut[0], mut[1], mut[2], 0.30);
 		cairo_fill(cr);
 		v2_draw_text(cr, dows[i], bx + (bw - 12.0) * 0.5, (double)h - 14.0,
-			"Sans 9.5", mut[0], mut[1], mut[2], 0.9, 1);
+			"Bricolage Grotesque 9.5", mut[0], mut[1], mut[2], 0.9, 1);
 	}
 	(void)fg;
 }
@@ -13536,13 +18422,6 @@ static const struct { const char *tag; int w; int h; } DISP_PRESETS[8] = {
 	{ "SVGA",  800,  600 },
 };
 
-static bool __attribute__((unused)) disp_mode_is_supported(const struct bar_app *app, int w, int h) {
-	if (!app || app->num_out_modes <= 0) return true;
-	for (int i = 0; i < app->num_out_modes; i++) {
-		if (app->out_modes[i].w == w && app->out_modes[i].h == h) return true;
-	}
-	return false;
-}
 
 static void on_disp_preview_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
 	(void)area;
@@ -13563,7 +18442,7 @@ static void on_disp_preview_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h
 	cairo_rounded_rect(cr, w * 0.5 - 42, my + mh + 16, 84, 6, 3);
 	cairo_fill(cr);
 	v2_draw_text(cr, app->out_name[0] ? app->out_name : "Monitor", w * 0.5, my + mh * 0.42,
-		"Sans Bold 13", m->on_surface[0], m->on_surface[1], m->on_surface[2], 1.0, 1);
+		"Bricolage Grotesque Bold 13", m->on_surface[0], m->on_surface[1], m->on_surface[2], 1.0, 1);
 	char buf[64];
 	int dw = (app->disp_sel_w > 0) ? app->disp_sel_w : app->out_w;
 	int dh = (app->disp_sel_h > 0) ? app->disp_sel_h : app->out_h;
@@ -13626,7 +18505,7 @@ static void disp_rebuild_preset_grid(struct bar_app *app) {
 
 	/* Collect deduplicated real EDID modes */
 	if (app->num_out_modes > 0) {
-		for (int i = 0; i < app->num_out_modes && app->disp_num_unique < 16; i++) {
+		for (int i = 0; i < app->num_out_modes && app->disp_num_unique < 15; i++) {
 			int w = app->out_modes[i].w, h = app->out_modes[i].h;
 			if (w <= 0 || h <= 0) continue;
 			bool dup = false;
@@ -13704,7 +18583,18 @@ static void sync_disp_preset_ui(struct bar_app *app) {
 	if (app->disp_sel_w <= 0) app->disp_sel_w = (app->out_w > 0) ? app->out_w : 1920;
 	if (app->disp_sel_h <= 0) app->disp_sel_h = (app->out_h > 0) ? app->out_h : 1080;
 	if (app->disp_sel_hz <= 0) app->disp_sel_hz = (app->out_mhz > 0) ? (app->out_mhz / 1000) : 60;
-	if (app->disp_built_src_count != app->num_out_modes) {
+	bool need_rebuild = (app->disp_built_src_count != app->num_out_modes);
+	if (!need_rebuild && app->out_w > 0 && app->out_h > 0) {
+		bool found = false;
+		for (int i = 0; i < app->disp_num_unique; i++) {
+			if (app->disp_mode_w[i] == app->out_w && app->disp_mode_h[i] == app->out_h) {
+				found = true;
+				break;
+			}
+		}
+		if (!found) need_rebuild = true;
+	}
+	if (need_rebuild) {
 		disp_rebuild_preset_grid(app);
 	}
 	for (int i = 0; i < app->disp_num_unique; i++) {
@@ -13790,34 +18680,34 @@ static void on_desk_widget_draw(GtkDrawingArea *area, cairo_t *cr, int w, int h,
 		strftime(hm, sizeof(hm), "%H:%M", &tm_n);
 		strftime(dt, sizeof(dt), "%m月%d日 · %A", &tm_n);
 		v2_draw_text(cr, hm, w * 0.5, h * 0.38, "JetBrainsMono Nerd Font Bold 34", fg[0], fg[1], fg[2], 1.0, 1);
-		v2_draw_text(cr, dt, w * 0.5, h * 0.74, "Sans 12", mut[0], mut[1], mut[2], 0.92, 1);
+		v2_draw_text(cr, dt, w * 0.5, h * 0.74, "Bricolage Grotesque 12", mut[0], mut[1], mut[2], 0.92, 1);
 	} else if (dw->type == 1) {
 		/* Media widget */
 		v2_draw_cover_circle(cr, app, 40, h * 0.5, 30);
 		v2_draw_text(cr, app->media_track_str[0] ? app->media_track_str : TR("暂无播放", "Nothing Playing"),
-			82, h * 0.36, "Sans Bold 13", fg[0], fg[1], fg[2], 1.0, 0);
+			82, h * 0.36, "Bricolage Grotesque Bold 13", fg[0], fg[1], fg[2], 1.0, 0);
 		v2_draw_text(cr, app->media_artist_str[0] ? app->media_artist_str : "MPRIS",
-			82, h * 0.66, "Sans 11", mut[0], mut[1], mut[2], 0.9, 0);
+			82, h * 0.66, "Bricolage Grotesque 11", mut[0], mut[1], mut[2], 0.9, 0);
 	} else if (dw->type == 2) {
 		/* Sysmon widget */
 		v2_draw_ring(cr, 48, h * 0.5, 28, 5.0, app->cpu_pct / 100.0, pri, mut);
 		char b[32];
 		snprintf(b, sizeof(b), "%.0f%%", app->cpu_pct);
 		v2_draw_text(cr, b, 48, h * 0.45, "JetBrainsMono Nerd Font Bold 12", fg[0], fg[1], fg[2], 1.0, 1);
-		v2_draw_text(cr, "CPU", 48, h * 0.64, "Sans 9", mut[0], mut[1], mut[2], 0.9, 1);
+		v2_draw_text(cr, "CPU", 48, h * 0.64, "Bricolage Grotesque 9", mut[0], mut[1], mut[2], 0.9, 1);
 		v2_draw_ring(cr, w - 48, h * 0.5, 28, 5.0, app->ram_pct / 100.0, pri, mut);
 		snprintf(b, sizeof(b), "%.0f%%", app->ram_pct);
 		v2_draw_text(cr, b, w - 48, h * 0.45, "JetBrainsMono Nerd Font Bold 12", fg[0], fg[1], fg[2], 1.0, 1);
-		v2_draw_text(cr, "RAM", w - 48, h * 0.64, "Sans 9", mut[0], mut[1], mut[2], 0.9, 1);
+		v2_draw_text(cr, "RAM", w - 48, h * 0.64, "Bricolage Grotesque 9", mut[0], mut[1], mut[2], 0.9, 1);
 	} else if (dw->type == 3) {
 		/* Weather widget */
 		char tb[24];
 		if (app->weather_loaded) snprintf(tb, sizeof(tb), "%d°C", app->weather_temp_c);
 		else snprintf(tb, sizeof(tb), "--°C");
-		v2_draw_text(cr, "☀", 38, h * 0.5, "Sans 28", pri[0], pri[1], pri[2], 0.95, 1);
+		v2_draw_text(cr, "󰖙", 38, h * 0.5, "JetBrainsMono Nerd Font 26", pri[0], pri[1], pri[2], 0.95, 1);
 		v2_draw_text(cr, tb, 76, h * 0.38, "JetBrainsMono Nerd Font Bold 24", fg[0], fg[1], fg[2], 1.0, 0);
 		v2_draw_text(cr, app->weather_desc[0] ? app->weather_desc : TR("天气", "Weather"),
-			76, h * 0.70, "Sans 11.5", mut[0], mut[1], mut[2], 0.9, 0);
+			76, h * 0.70, "Bricolage Grotesque 11.5", mut[0], mut[1], mut[2], 0.9, 0);
 	} else if (dw->type == 5) {
 		/* Live Cava Spectrum widget */
 		int nb = 18;
@@ -14131,7 +19021,7 @@ static void build_widget_window(struct bar_app *app, GtkApplication *gtk_app) {
 	GtkWidget *add_b = gtk_button_new_with_label("+");
 	gtk_widget_add_css_class(add_b, "widget-tool-btn");
 	g_signal_connect(add_b, "clicked", G_CALLBACK(on_widget_add_clicked), app);
-	GtkWidget *del_b = gtk_button_new_with_label("🗑");
+	GtkWidget *del_b = gtk_button_new_with_label("󰆴");
 	gtk_widget_add_css_class(del_b, "widget-del-btn");
 	g_signal_connect(del_b, "clicked", G_CALLBACK(on_widget_del_clicked), app);
 	app->widget_snap_btn = gtk_button_new_with_label(app->widgets_snap ? TR("网格: 开", "Grid: On") : TR("网格: 关", "Grid: Off"));
@@ -14161,8 +19051,89 @@ static void build_widget_window(struct bar_app *app, GtkApplication *gtk_app) {
 }
 
 
-static void on_s2_win_clicked(GtkButton *btn, gpointer data) {
-	toggle_island(data, ISLAND_WINDOWS, GTK_WIDGET(btn));
+
+static void stg_open_section(struct bar_app *app, const char *key) {
+	if (!app || !app->home_nav || !key) return;
+	for (GtkWidget *c = gtk_widget_get_first_child(app->home_nav); c;
+			c = gtk_widget_get_next_sibling(c)) {
+		if (!GTK_IS_BUTTON(c)) continue;
+		const char *p = g_object_get_data(G_OBJECT(c), "settings-page");
+		if (p && strcmp(p, key) == 0) {
+			g_signal_emit_by_name(c, "clicked");
+			return;
+		}
+	}
+}
+
+static gboolean debug_wifi_pw_open_cb(gpointer data) {
+	struct bar_app *app = data;
+	if (app) show_wifi_pw_panel(app, "CoffeeShop");
+	return G_SOURCE_REMOVE;
+}
+
+/* Development/visual-QA hook: KASUMI_DEBUG_PAGE=hub|clock|media|lyrics|time|
+ * notify|notify_reply|device|call|wifi|bt|settings[...] opens that surface
+ * shortly after startup, so screenshots don't need synthetic pointer input.
+ * Harmless when unset. */
+static gboolean debug_open_cb(gpointer data) {
+	struct bar_app *app = data;
+	const char *p = g_getenv("KASUMI_DEBUG_PAGE");
+	if (!app || !p || !p[0]) return G_SOURCE_REMOVE;
+
+	if (strcmp(p, "hub") == 0 || strcmp(p, "clock") == 0 ||
+			strcmp(p, "media") == 0 || strcmp(p, "lyrics") == 0 ||
+			strcmp(p, "time") == 0) {
+		if (strcmp(p, "lyrics") == 0) {
+			app->show_lyrics = true;
+			lyrics_request(app);
+		}
+		show_island(app, ISLAND_SINGLE_HUB, app->notch_btn);
+		int idx = 0;
+		if (strcmp(p, "media") == 0 || strcmp(p, "lyrics") == 0) idx = 1;
+		else if (strcmp(p, "time") == 0) idx = 2;
+		hub_apply_view(app, idx);
+	} else if (strcmp(p, "notify") == 0 || strcmp(p, "notify_reply") == 0) {
+		const char *icon = "/home/archuser/.cache/sh70_ui/telegram_icon.png";
+		if (access(icon, R_OK) != 0) icon = "telegram";
+		GVariant *actions = NULL;
+		GVariant *hints = NULL;
+		if (strcmp(p, "notify_reply") == 0) {
+			const char *acts[] = { "inline-reply", "Reply", "mark-read", "Mark read", NULL };
+			actions = g_variant_new_strv(acts, -1);
+			GVariantBuilder hb;
+			g_variant_builder_init(&hb, G_VARIANT_TYPE("a{sv}"));
+			g_variant_builder_add(&hb, "{sv}", "x-kde-reply-placeholder-text",
+				g_variant_new_string("Reply to Ayşe…"));
+			hints = g_variant_builder_end(&hb);
+		}
+		notifications_add(app, "Telegram", 0, icon, "Ayşe Demir",
+			"Yarın buluşuyor muyuz?", actions, hints, 20000);
+	} else if (strcmp(p, "device") == 0) {
+		device_event_push(app, 1, true);
+	} else if (strcmp(p, "call") == 0) {
+		const char *acts[] = { "accept", "Kabul et", "decline", "Reddet", NULL };
+		GVariant *actions = g_variant_new_strv(acts, -1);
+		const char *icon = "/home/archuser/.cache/sh70_ui/telegram_icon.png";
+		if (access(icon, R_OK) != 0) icon = "signal";
+		notifications_add(app, "Signal", 0, icon, "Mehmet Kaya",
+			"Gelen arama", actions, NULL, 30000);
+	} else if (strcmp(p, "settings") == 0 || strcmp(p, "settings_clock") == 0 ||
+			strcmp(p, "settings_media") == 0 || strcmp(p, "settings_panels") == 0 ||
+			strcmp(p, "settings_display") == 0 || strcmp(p, "settings_about") == 0) {
+		show_island(app, ISLAND_HOME, app->notch_btn);
+		if (strcmp(p, "settings_media") == 0) stg_open_section(app, "media");
+		else if (strcmp(p, "settings_panels") == 0) stg_open_section(app, "panels");
+		else if (strcmp(p, "settings_display") == 0) stg_open_section(app, "display");
+		else if (strcmp(p, "settings_about") == 0) stg_open_section(app, "about");
+	} else if (strcmp(p, "wifi") == 0) {
+		show_island(app, ISLAND_NETWORK, app->notch_btn);
+	} else if (strcmp(p, "wifi_pw") == 0) {
+		show_island(app, ISLAND_NETWORK, app->notch_btn);
+		g_timeout_add(650, debug_wifi_pw_open_cb, app);
+	} else if (strcmp(p, "bt") == 0) {
+		show_island(app, ISLAND_BLUETOOTH, app->notch_btn);
+	}
+	return G_SOURCE_REMOVE;
 }
 
 static void on_activate(GtkApplication *gtk_app, gpointer user_data) {
@@ -14175,9 +19146,11 @@ static void on_activate(GtkApplication *gtk_app, gpointer user_data) {
 			GTK_INTERFACE_COLOR_SCHEME_DARK, NULL);
 	}
 
-	app->seed_r = 0.816;
-	app->seed_g = 0.737;
-	app->seed_b = 1.000;
+	/* Monochrome shell: a neutral seed makes every Material colour token a
+	 * pure grey, so no wallpaper/journal accent can leak into the island. */
+	app->seed_r = 0.5;
+	app->seed_g = 0.5;
+	app->seed_b = 0.5;
 	app->is_light_theme = false;
 	load_bar_settings(app);
 	compute_m3_palette(&app->m3, app->seed_r, app->seed_g, app->seed_b, app->is_light_theme);
@@ -14212,7 +19185,7 @@ static void on_activate(GtkApplication *gtk_app, gpointer user_data) {
 	app->bar_win = gtk_application_window_new(gtk_app);
 	gtk_window_set_decorated(GTK_WINDOW(app->bar_win), FALSE);
 	gtk_window_set_title(GTK_WINDOW(app->bar_win), "__tiny_niri_bar__");
-	gtk_window_set_default_size(GTK_WINDOW(app->bar_win), 1260, 42);
+	gtk_window_set_default_size(GTK_WINDOW(app->bar_win), 1260, 62);
 	gtk_widget_add_css_class(app->bar_win, "sb-window");
 
 	app->bar_root = gtk_center_box_new();
@@ -14298,12 +19271,8 @@ static void on_activate(GtkApplication *gtk_app, gpointer user_data) {
 	gtk_button_set_child(GTK_BUTTON(app->wp_btn), app->wp_img);
 	g_signal_connect(app->wp_btn, "clicked", G_CALLBACK(on_wp_top_clicked), app);
 
-	app->s2_left_group = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
-	gtk_widget_set_valign(app->s2_left_group, GTK_ALIGN_CENTER);
-	gtk_box_append(GTK_BOX(app->s2_left_group), app->arch_btn);
-	gtk_box_append(GTK_BOX(app->s2_left_group), app->wp_btn);
-
-	gtk_box_append(GTK_BOX(left_box), app->s2_left_group);
+	gtk_box_append(GTK_BOX(left_box), app->arch_btn);
+	gtk_box_append(GTK_BOX(left_box), app->wp_btn);
 	gtk_box_append(GTK_BOX(left_box), app->ws_area);
 	gtk_box_append(GTK_BOX(left_box), app->media_btn);
 
@@ -14388,169 +19357,53 @@ static void on_activate(GtkApplication *gtk_app, gpointer user_data) {
 	gtk_button_set_child(GTK_BUTTON(app->power_btn), app->pwr_img);
 	g_signal_connect(app->power_btn, "clicked", G_CALLBACK(on_power_clicked), app);
 
-	static const char *const SVG_WIDGETS_ICON =
-		"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' "
-		"stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'>"
-		"<rect x='3' y='3' width='7' height='7' rx='1.5'/>"
-		"<rect x='14' y='3' width='7' height='7' rx='1.5'/>"
-		"<rect x='3' y='14' width='7' height='7' rx='1.5'/>"
-		"<rect x='14' y='14' width='7' height='7' rx='1.5'/></svg>";
-	static const char *const SVG_CHART_ICON =
-		"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' "
-		"stroke='currentColor' stroke-width='2.2' stroke-linecap='round'>"
-		"<path d='M5 20v-7'/><path d='M12 20V5'/><path d='M19 20v-10'/></svg>";
-	static const char *const SVG_BT_ICON =
-		"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' "
-		"stroke='currentColor' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'>"
-		"<path d='M7 7l10 10-5 4V3l5 4L7 17'/></svg>";
-
-	app->s2_widgets_btn = gtk_button_new();
-	gtk_widget_add_css_class(app->s2_widgets_btn, "sb-s2-btn");
-	gtk_button_set_child(GTK_BUTTON(app->s2_widgets_btn),
-		make_vector_icon(app, NULL, SVG_WIDGETS_ICON, 17, ICON_ON_SURFACE));
-	g_signal_connect(app->s2_widgets_btn, "clicked", G_CALLBACK(on_open_widget_editor_clicked), app);
-	gtk_widget_set_visible(app->s2_widgets_btn, FALSE);
-
-	app->s2_win_btn = make_pill_button();
-	gtk_widget_add_css_class(app->s2_win_btn, "sb-pill-round");
-	gtk_widget_set_size_request(app->s2_win_btn, PILL_H, PILL_H);
-	gtk_button_set_child(GTK_BUTTON(app->s2_win_btn),
-		make_vector_icon(app, NULL, SVG_CHART_ICON, 17, ICON_ON_SURFACE));
-	g_signal_connect(app->s2_win_btn, "clicked", G_CALLBACK(on_s2_win_clicked), app);
-	gtk_widget_set_visible(app->s2_win_btn, FALSE);
-
-	app->s2_bt_btn = gtk_button_new();
-	gtk_widget_add_css_class(app->s2_bt_btn, "sb-s2-chip-bt");
-	gtk_widget_set_focus_on_click(app->s2_bt_btn, FALSE);
-	GtkWidget *s2_bt_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-	gtk_widget_set_valign(s2_bt_box, GTK_ALIGN_CENTER);
-	app->s2_bt_img = make_vector_icon(app, NULL, SVG_BT_ICON, 14, ICON_DARK_CHIP);
-	app->s2_bt_lbl = gtk_label_new(TR("蓝牙", "BT"));
-	gtk_label_set_max_width_chars(GTK_LABEL(app->s2_bt_lbl), 10);
-	gtk_label_set_ellipsize(GTK_LABEL(app->s2_bt_lbl), PANGO_ELLIPSIZE_END);
-	gtk_box_append(GTK_BOX(s2_bt_box), app->s2_bt_img);
-	gtk_box_append(GTK_BOX(s2_bt_box), app->s2_bt_lbl);
-	gtk_button_set_child(GTK_BUTTON(app->s2_bt_btn), s2_bt_box);
-	g_signal_connect(app->s2_bt_btn, "clicked", G_CALLBACK(on_bt_clicked), app);
-	gtk_widget_set_visible(app->s2_bt_btn, FALSE);
-
-	app->s2_pwr_btn = gtk_button_new();
-	gtk_widget_add_css_class(app->s2_pwr_btn, "sb-s2-pwr");
-	gtk_widget_set_focus_on_click(app->s2_pwr_btn, FALSE);
-	gtk_button_set_child(GTK_BUTTON(app->s2_pwr_btn),
-		make_vector_icon(app, NULL, SVG_PWR_BOLD, 16, ICON_PRIMARY));
-	g_signal_connect(app->s2_pwr_btn, "clicked", G_CALLBACK(on_power_clicked), app);
-	gtk_widget_set_visible(app->s2_pwr_btn, FALSE);
-
-	app->s2_right_group = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
-	gtk_widget_set_valign(app->s2_right_group, GTK_ALIGN_CENTER);
-	gtk_box_append(GTK_BOX(app->s2_right_group), app->s2_win_btn);
-	gtk_box_append(GTK_BOX(app->s2_right_group), app->draw_top_btn);
-	gtk_box_append(GTK_BOX(app->s2_right_group), app->ctrl_btn);
-	gtk_box_append(GTK_BOX(app->s2_right_group), app->power_btn);
-
-	app->s2_status_group = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-	gtk_widget_set_valign(app->s2_status_group, GTK_ALIGN_CENTER);
-	gtk_box_append(GTK_BOX(app->s2_status_group), app->wifi_btn);
-	gtk_box_append(GTK_BOX(app->s2_status_group), app->s2_bt_btn);
-	gtk_box_append(GTK_BOX(app->s2_status_group), app->vol_btn);
-	gtk_box_append(GTK_BOX(app->s2_status_group), app->bat_btn);
-	gtk_box_append(GTK_BOX(app->s2_status_group), app->s2_pwr_btn);
-
-	gtk_box_append(GTK_BOX(right_box), app->s2_status_group);
-	gtk_box_append(GTK_BOX(right_box), app->s2_right_group);
+	gtk_box_append(GTK_BOX(right_box), app->wifi_btn);
+	gtk_box_append(GTK_BOX(right_box), app->vol_btn);
+	gtk_box_append(GTK_BOX(right_box), app->bat_btn);
+	gtk_box_append(GTK_BOX(right_box), app->draw_top_btn);
+	gtk_box_append(GTK_BOX(right_box), app->ctrl_btn);
+	gtk_box_append(GTK_BOX(right_box), app->power_btn);
 
 	app->bar_left_box = left_box;
 	app->bar_center_box = center_box;
 	app->bar_right_box = right_box;
 
-	/* Style-2 rich media capsule: rounded-square cover + stacked title/sub + prev/play/next */
-	app->s2_media_pill = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-	gtk_widget_add_css_class(app->s2_media_pill, "sb-s2-media");
-	gtk_widget_set_size_request(app->s2_media_pill, -1, 38);
-	gtk_widget_set_valign(app->s2_media_pill, GTK_ALIGN_CENTER);
-
-	GtkWidget *s2_minfo_btn = gtk_button_new();
-	gtk_widget_add_css_class(s2_minfo_btn, "sb-s2-media-info");
-	gtk_widget_set_focus_on_click(s2_minfo_btn, FALSE);
-	GtkWidget *s2_minfo_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);
-	gtk_widget_set_valign(s2_minfo_row, GTK_ALIGN_CENTER);
-	GtkWidget *s2_cov_wrap = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-	gtk_widget_set_size_request(s2_cov_wrap, 28, 28);
-	gtk_widget_set_valign(s2_cov_wrap, GTK_ALIGN_CENTER);
-	gtk_widget_set_overflow(s2_cov_wrap, GTK_OVERFLOW_HIDDEN);
-	gtk_widget_add_css_class(s2_cov_wrap, "sb-s2-media-cover-wrap");
-	app->s2_media_cover = gtk_image_new();
-	gtk_image_set_pixel_size(GTK_IMAGE(app->s2_media_cover), 28);
-	gtk_widget_set_size_request(app->s2_media_cover, 28, 28);
-	gtk_widget_add_css_class(app->s2_media_cover, "sb-s2-media-cover");
-	gtk_widget_set_visible(app->s2_media_cover, FALSE);
-	gtk_box_append(GTK_BOX(s2_cov_wrap), app->s2_media_cover);
-	GtkWidget *s2_mtxt = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-	gtk_widget_set_valign(s2_mtxt, GTK_ALIGN_CENTER);
-	app->s2_media_lbl = gtk_label_new(TR("暂无播放", "Idle"));
-	gtk_label_set_max_width_chars(GTK_LABEL(app->s2_media_lbl), 16);
-	gtk_label_set_ellipsize(GTK_LABEL(app->s2_media_lbl), PANGO_ELLIPSIZE_END);
-	gtk_widget_set_halign(app->s2_media_lbl, GTK_ALIGN_START);
-	gtk_widget_add_css_class(app->s2_media_lbl, "sb-s2-media-title");
-	app->s2_media_sub_lbl = gtk_label_new(TR("已暂停", "Paused"));
-	gtk_label_set_max_width_chars(GTK_LABEL(app->s2_media_sub_lbl), 16);
-	gtk_label_set_ellipsize(GTK_LABEL(app->s2_media_sub_lbl), PANGO_ELLIPSIZE_END);
-	gtk_widget_set_halign(app->s2_media_sub_lbl, GTK_ALIGN_START);
-	gtk_widget_add_css_class(app->s2_media_sub_lbl, "sb-s2-media-sub");
-	gtk_box_append(GTK_BOX(s2_mtxt), app->s2_media_lbl);
-	gtk_box_append(GTK_BOX(s2_mtxt), app->s2_media_sub_lbl);
-	gtk_box_append(GTK_BOX(s2_minfo_row), s2_cov_wrap);
-	gtk_box_append(GTK_BOX(s2_minfo_row), s2_mtxt);
-	gtk_button_set_child(GTK_BUTTON(s2_minfo_btn), s2_minfo_row);
-	g_signal_connect(s2_minfo_btn, "clicked", G_CALLBACK(on_media_clicked), app);
-
-	/* Minimal media capsule: cover + title/status only (no inline prev/play/next buttons) */
-	app->s2_media_play_btn = NULL;
-	gtk_box_append(GTK_BOX(app->s2_media_pill), s2_minfo_btn);
-	gtk_widget_set_visible(app->s2_media_pill, FALSE);
-
-	/* Style-2 combined center capsule: stacked time/date + weather temp */
-	app->s2_center_btn = gtk_button_new();
-	gtk_widget_add_css_class(app->s2_center_btn, "sb-s2-center");
-	gtk_widget_set_size_request(app->s2_center_btn, -1, 38);
-	gtk_widget_set_focus_on_click(app->s2_center_btn, FALSE);
-	GtkWidget *s2_crow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 14);
-	gtk_widget_set_halign(s2_crow, GTK_ALIGN_CENTER);
-	gtk_widget_set_valign(s2_crow, GTK_ALIGN_CENTER);
-	GtkWidget *s2_dtcol = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-	gtk_widget_set_valign(s2_dtcol, GTK_ALIGN_CENTER);
-	app->s2_time_lbl = gtk_label_new("--:--:--");
-	gtk_widget_add_css_class(app->s2_time_lbl, "sb-s2-time");
-	gtk_widget_set_halign(app->s2_time_lbl, GTK_ALIGN_START);
-	app->s2_date_lbl = gtk_label_new("--");
-	gtk_widget_add_css_class(app->s2_date_lbl, "sb-s2-date");
-	gtk_widget_set_halign(app->s2_date_lbl, GTK_ALIGN_START);
-	gtk_box_append(GTK_BOX(s2_dtcol), app->s2_time_lbl);
-	gtk_box_append(GTK_BOX(s2_dtcol), app->s2_date_lbl);
-	app->s2_weather_lbl = gtk_label_new("☁ --°C");
-	gtk_widget_add_css_class(app->s2_weather_lbl, "sb-s2-weather");
-	gtk_box_append(GTK_BOX(s2_crow), s2_dtcol);
-	gtk_box_append(GTK_BOX(s2_crow), app->s2_weather_lbl);
-	gtk_button_set_child(GTK_BUTTON(app->s2_center_btn), s2_crow);
-	g_signal_connect(app->s2_center_btn, "clicked", G_CALLBACK(on_clock_clicked), app);
-	gtk_widget_set_visible(app->s2_center_btn, FALSE);
-
 	/* Single Dynamic Island — Floating Capsule + Material You Hover Glow Marquee */
+	app->cur_brt_pct = 85;
+	app->cur_mic_pct = 75;
+	app->di_meter_drag_idx = -1;
+	app->di_timer_total_sec = 300.0;
+	app->di_timer_rem_sec = 300.0;
+	app->di_focus_total_sec = 1500.0;
+	app->di_focus_rem_sec = 1500.0;
+	app->di_alarm_hour = 8;
+	app->di_alarm_min = 0;
+	app->di_alarm_last_fired_min = -1;
+	app->pill_cur_w = 340.0;
+	app->pill_cur_h = 54.0;
+	app->pill_hover_t = 1.0;
+	app->bar_cur_h = 62;
 	app->notch_wrap = gtk_overlay_new();
-	gtk_widget_set_valign(app->notch_wrap, GTK_ALIGN_CENTER);
+	gtk_widget_set_valign(app->notch_wrap, GTK_ALIGN_START);
 	gtk_widget_set_visible(app->notch_wrap, FALSE);
 
 	app->notch_btn = gtk_button_new();
 	gtk_widget_add_css_class(app->notch_btn, "sb-notch-pill");
-	gtk_widget_set_valign(app->notch_btn, GTK_ALIGN_CENTER);
+	gtk_widget_set_valign(app->notch_btn, GTK_ALIGN_START);
 	app->notch_lbl = gtk_label_new("--:--");
-	gtk_button_set_child(GTK_BUTTON(app->notch_btn), app->notch_lbl);
+	gtk_widget_set_visible(app->notch_lbl, FALSE);
+	app->notch_pill_area = gtk_drawing_area_new();
+	gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(app->notch_pill_area), 340);
+	gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(app->notch_pill_area), 54);
+	gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(app->notch_pill_area), on_notch_pill_draw, app, NULL);
+	gtk_widget_add_tick_callback(app->notch_pill_area, on_pill_anim_tick, app, NULL);
+	gtk_button_set_child(GTK_BUTTON(app->notch_btn), app->notch_pill_area);
 	g_signal_connect(app->notch_btn, "clicked", G_CALLBACK(on_notch_clicked), app);
 
 	GtkEventController *nmot = gtk_event_controller_motion_new();
 	g_signal_connect(nmot, "enter", G_CALLBACK(on_notch_enter), app);
 	g_signal_connect(nmot, "leave", G_CALLBACK(on_notch_leave), app);
+	g_signal_connect(nmot, "motion", G_CALLBACK(on_notch_pointer_motion), app);
 	gtk_widget_add_controller(app->notch_btn, nmot);
 
 	app->notch_glow_area = gtk_drawing_area_new();
@@ -14563,10 +19416,7 @@ static void on_activate(GtkApplication *gtk_app, gpointer user_data) {
 	gtk_overlay_set_child(GTK_OVERLAY(app->notch_wrap), app->notch_btn);
 	gtk_overlay_add_overlay(GTK_OVERLAY(app->notch_wrap), app->notch_glow_area);
 
-	gtk_box_append(GTK_BOX(left_box), app->s2_media_pill);
-	gtk_box_append(GTK_BOX(center_box), app->s2_center_btn);
 	gtk_box_append(GTK_BOX(center_box), app->notch_wrap);
-	gtk_box_prepend(GTK_BOX(right_box), app->s2_widgets_btn);
 
 	gtk_center_box_set_start_widget(GTK_CENTER_BOX(app->bar_root), left_box);
 	gtk_center_box_set_center_widget(GTK_CENTER_BOX(app->bar_root), center_box);
@@ -14596,7 +19446,7 @@ static void on_activate(GtkApplication *gtk_app, gpointer user_data) {
 	gtk_stack_set_vhomogeneous(GTK_STACK(app->island_stack), FALSE);
 	gtk_stack_set_transition_type(GTK_STACK(app->island_stack),
 		GTK_STACK_TRANSITION_TYPE_CROSSFADE);
-	gtk_stack_set_transition_duration(GTK_STACK(app->island_stack), 105);
+	gtk_stack_set_transition_duration(GTK_STACK(app->island_stack), 230);
 	gtk_stack_add_named(GTK_STACK(app->island_stack), build_launcher_page(app), "launcher");
 	gtk_stack_add_named(GTK_STACK(app->island_stack), build_connect_page(app), "connect");
 	gtk_stack_add_named(GTK_STACK(app->island_stack), build_audio_page(app), "audio");
@@ -14607,6 +19457,10 @@ static void on_activate(GtkApplication *gtk_app, gpointer user_data) {
 	gtk_stack_add_named(GTK_STACK(app->island_stack), build_power_page(app), "power");
 	gtk_stack_add_named(GTK_STACK(app->island_stack), build_wallpaper_page(app), "wallpaper");
 	gtk_stack_add_named(GTK_STACK(app->island_stack), build_single_hub_page(app), "singlehub");
+	gtk_stack_add_named(GTK_STACK(app->island_stack), build_notify_page(app), "notify");
+	gtk_stack_add_named(GTK_STACK(app->island_stack), build_device_page(app), "device");
+	gtk_stack_add_named(GTK_STACK(app->island_stack), build_call_page(app), "call");
+	gtk_stack_add_named(GTK_STACK(app->island_stack), build_pill_preview_page(app), "pillpreview");
 
 	/* Shared top navigation bar for Single Dynamic Island (embeds Wi-Fi/BT, Windows, Wallpaper, Settings, Power in the same UI) */
 	GtkWidget *isl_shell = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -14623,13 +19477,14 @@ static void on_activate(GtkApplication *gtk_app, gpointer user_data) {
 	GtkWidget *g_tabs = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 	gtk_box_set_homogeneous(GTK_BOX(g_tabs), TRUE);
 	gtk_widget_set_hexpand(g_tabs, TRUE);
-	const char *gtlbls[4] = {
-		TR("仪表盘", "Dashboard"),
+	const char *gtlbls[5] = {
+		TR("时钟", "Clock"),
 		TR("媒体", "Media"),
+		TR("时间", "Time"),
 		TR("性能", "Performance"),
 		TR("天气", "Weather"),
 	};
-	for (int i = 0; i < 4; i++) {
+	for (int i = 0; i < 5; i++) {
 		GtkWidget *b = gtk_button_new_with_label(gtlbls[i]);
 		gtk_widget_add_css_class(b, "hub-tab-btn");
 		if (i == 0) gtk_widget_add_css_class(b, "hub-tab-active");
@@ -14686,16 +19541,41 @@ static void on_activate(GtkApplication *gtk_app, gpointer user_data) {
 	gtk_box_append(GTK_BOX(app->hub_global_tabs), app->hub_g_vol_btn);
 	gtk_box_append(GTK_BOX(app->hub_global_tabs), app->hub_g_win_btn);
 	gtk_box_append(GTK_BOX(app->hub_global_tabs), app->hub_g_wp_btn);
+	app->hub_g_pin_btn = gtk_button_new_with_label("󰐃");
+	gtk_widget_add_css_class(app->hub_g_pin_btn, "hub-tab-btn");
+	gtk_widget_set_tooltip_text(app->hub_g_pin_btn, TR("固定灵动岛", "Pin Dynamic Island"));
+	g_signal_connect(app->hub_g_pin_btn, "clicked", G_CALLBACK(on_hub_pin_clicked), app);
+
 	gtk_box_append(GTK_BOX(app->hub_global_tabs), app->hub_g_set_btn);
+	GtkWidget *g_close_btn = gtk_button_new_with_label("󰅖");
+	gtk_widget_add_css_class(g_close_btn, "hub-tab-btn");
+	gtk_widget_set_tooltip_text(g_close_btn, TR("收起灵动岛", "Close Dynamic Island"));
+	g_signal_connect(g_close_btn, "clicked", G_CALLBACK(on_hub_close_clicked), app);
+
+	gtk_box_append(GTK_BOX(app->hub_global_tabs), app->hub_g_pin_btn);
 	gtk_box_append(GTK_BOX(app->hub_global_tabs), app->hub_g_pwr_btn);
+	gtk_box_append(GTK_BOX(app->hub_global_tabs), g_close_btn);
 	gtk_widget_set_visible(app->hub_global_tabs, FALSE);
 
 	gtk_widget_set_vexpand(app->island_stack, TRUE);
-	gtk_box_append(GTK_BOX(isl_shell), app->hub_global_tabs);
+	/* Navigation bar (Wi-Fi/Bluetooth/Volume/Windows/Wallpaper/Settings/
+	 * Power + hub tabs) is intentionally not attached while the island
+	 * follows the reference's chrome-free panel. The widgets stay built so
+	 * the feature can be brought back without rewriting them. */
+	gtk_widget_set_visible(app->hub_global_tabs, FALSE);
 	gtk_box_append(GTK_BOX(isl_shell), app->island_stack);
 
 	app->island_card = tiny_morph_bin_new(isl_shell);
 	gtk_widget_add_css_class(app->island_card, "di-card-shell");
+
+	GtkEventController *card_motion = gtk_event_controller_motion_new();
+	g_signal_connect(card_motion, "enter", G_CALLBACK(on_island_card_enter), app);
+	g_signal_connect(card_motion, "leave", G_CALLBACK(on_island_card_leave), app);
+	gtk_widget_add_controller(app->island_card, card_motion);
+	GtkGesture *island_rc = gtk_gesture_click_new();
+	gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(island_rc), GDK_BUTTON_SECONDARY);
+	g_signal_connect(island_rc, "pressed", G_CALLBACK(on_island_right_click), app);
+	gtk_widget_add_controller(app->island_card, GTK_EVENT_CONTROLLER(island_rc));
 
 	gtk_fixed_put(GTK_FIXED(app->island_fixed), app->island_bg_area, 0, 0);
 	gtk_fixed_put(GTK_FIXED(app->island_fixed), app->island_card, 0, 0);
@@ -14769,22 +19649,28 @@ static void on_activate(GtkApplication *gtk_app, gpointer user_data) {
 	g_signal_connect(hk_key, "key-pressed", G_CALLBACK(on_hotkeys_key_pressed), app);
 	gtk_widget_add_controller(app->hotkeys_win, hk_key);
 
-	g_timeout_add(350, show_hotkeys_startup_cb, app);
+	/* The old first-run hotkey sheet is opt-in now: it is a legacy overlay,
+	 * not part of the reference island, and would cover the new UI at launch.
+	 * Set KASUMI_SHOW_HOTKEYS=1 to bring it back. */
+	if (g_getenv("KASUMI_SHOW_HOTKEYS")) {
+		g_timeout_add(350, show_hotkeys_startup_cb, app);
+	}
 
-	build_dock_window(app, gtk_app);
 	usage_load(app);
 	(void)build_widget_window;
 	(void)on_open_widget_editor_clicked;
 
 	connect_ipc(app);
 	ipc_send(app, "GET_OUT\n");
-	sync_dock_enabled_state(app);
+	send_bar_inset_ipc(app, app->island_minimal_mode ? 34 : 62);
 	apply_bar_style(app);
 	poll_ext_telemetry(app);
 	fetch_weather_async(app, false);
 	update_network_fallback(app);
 	on_status_tick(app);
 	g_timeout_add_seconds(1, on_status_tick, app);
+	notif_server_init(app);
+	if (g_getenv("KASUMI_DEBUG_PAGE")) g_timeout_add(900, debug_open_cb, app);
 
 	gtk_window_present(GTK_WINDOW(app->bar_win));
 	if (app->prewarm_id == 0) {
@@ -14799,7 +19685,6 @@ static void on_shutdown(GtkApplication *gtk_app, gpointer user_data) {
 		g_source_remove(app->prewarm_id);
 		app->prewarm_id = 0;
 	}
-	g_clear_object(&app->active_dock_drag_src);
 	g_clear_object(&app->css_provider);
 	g_clear_object(&app->h_arch);
 	g_clear_object(&app->h_bt);
@@ -14836,15 +19721,28 @@ int main(int argc, char *argv[]) {
 		.num_workspaces = 1,
 		.active_ws = 0,
 		.hover_ws = -1,
-		.bt_connected = true,
 		.ipc_fd = -1,
 		.eq_fd = -1,
+		.battery_pct = -1,
+		.mixer_drag_row = -1,
+		.media_shuffle = "Off",
+		.media_loop = "None",
 	};
 	for (int i = 0; i < EQ_BARS; i++) {
 		app.eq_bars[i] = 0.16;
 		app.eq_target[i] = 0.16;
 	}
 	resolve_assets_dir(&app);
+	/* Bundled reference typeface: registered as an app font so Pango/GTK use
+	 * Bricolage Grotesque without installing it system-wide. */
+	{
+		FcInit();
+		char font_path[1200];
+		snprintf(font_path, sizeof(font_path), "%s/BricolageGrotesque.ttf", app.assets_dir);
+		if (access(font_path, R_OK) == 0) {
+			FcConfigAppFontAddFile(NULL, (const FcChar8 *)font_path);
+		}
+	}
 
 	GtkApplication *gtk_app = gtk_application_new(
 		"org.tinyniri.shell", G_APPLICATION_NON_UNIQUE);
@@ -14857,9 +19755,6 @@ int main(int argc, char *argv[]) {
 	if (app.ipc_fd >= 0) close(app.ipc_fd);
 	if (app.ipc_buf) g_string_free(app.ipc_buf, TRUE);
 	if (app.pending_wins) g_ptr_array_free(app.pending_wins, TRUE);
-	if (app.dock_pins) g_ptr_array_free(app.dock_pins, TRUE);
-	g_free(app.dock_ctx_app_id);
-	g_free(app.dock_ctx_win_id);
 	g_free(app.last_wins_sig);
 	g_object_unref(gtk_app);
 	return status;
